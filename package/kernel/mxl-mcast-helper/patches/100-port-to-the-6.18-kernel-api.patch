@@ -1,0 +1,105 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: mcast_helper: port to the 6.18 kernel API
+
+- del_timer() is timer_delete() and from_timer() is timer_container_of().
+- class_create() takes no module argument.
+- A sysctl handler takes a const struct ctl_table and a kernel buffer.
+- A sysctl table has no empty last entry. register_net_sysctl() takes the
+  size of the array, so the empty entry would be registered, and the
+  sysctl core rejects an entry without a name. The registration of
+  net.multicast-acceleration would fail, and with it the creation of the
+  proc files.
+
+The sysctl changes are also made in the CONFIG_MCAST_HELPER_ACL code,
+which is not built.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/mcast_helper.c
++++ b/mcast_helper.c
+@@ -849,7 +849,7 @@ static void mcast_helper_delete_table_en
+ 		return;
+ 
+ 	mch_debug("deleting mcast entry=%p from mcast table\n", mc_tbl);
+-	del_timer(&mc_tbl->inactive_timer);
++	timer_delete(&mc_tbl->inactive_timer);
+ 	list_del_rcu(&mc_tbl->list);
+ 	kfree_rcu(mc_tbl, rcu);
+ }
+@@ -1015,7 +1015,7 @@ static void mcast_helper_inactive_timer_
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
+ 	mc_tbl = (mcast_table_t *)data;
+ #else
+-	mc_tbl = from_timer(mc_tbl, timer, inactive_timer);
++	mc_tbl = timer_container_of(mc_tbl, timer, inactive_timer);
+ #endif
+ 
+ 	if (!mc_tbl) {
+@@ -1446,7 +1446,7 @@ mcast_helper_add_host_into_table(mcast_t
+ 	/* Transition from DROP in HW to ACTIVE: stop timer, mark active */
+ 	if (mc_tbl->inactive && (ret == MCH_SUCCESS)) {
+ 		mch_debug("Transition from DROP in HW to ACTIVE: mark active\n");
+-		del_timer(&mc_tbl->inactive_timer);
++		timer_delete(&mc_tbl->inactive_timer);
+ 		mc_tbl->inactive = false;
+ 	}
+ 
+@@ -2661,8 +2661,8 @@ out_mcast:
+ #ifdef CONFIG_MCAST_HELPER_ACL
+ /**Functions to create a proc for ACL enable/disable support **/
+ static int
+-mcast_helper_acl_sysctl_call_tables(struct ctl_table *ctl, int write,
+-				    void __user *buffer, size_t *lenp, loff_t *ppos)
++mcast_helper_acl_sysctl_call_tables(const struct ctl_table *ctl, int write,
++				    void *buffer, size_t *lenp, loff_t *ppos)
+ {
+ 	int ret;
+ 
+@@ -2682,8 +2682,6 @@ static struct ctl_table mcast_helper_acl
+ 		.mode		= 0644,
+ 		.proc_handler	= mcast_helper_acl_sysctl_call_tables,
+ 	},
+-	{ }
+-
+ };
+ #endif /* CONFIG_MCAST_HELPER_ACL */
+ 
+@@ -2693,9 +2691,8 @@ static struct ctl_table mcast_helper_acl
+  *               acceleration for WLAN
+  *===========================================================================*/
+ static int
+-mcast_helper_accl_sysctl_call_tables(struct ctl_table *ctl, int write,
+-				     void __user *buffer, size_t *lenp,
+-				     loff_t *ppos)
++mcast_helper_accl_sysctl_call_tables(const struct ctl_table *ctl, int write,
++				     void *buffer, size_t *lenp, loff_t *ppos)
+ {
+ 	int ret;
+ 
+@@ -2715,8 +2712,6 @@ static struct ctl_table mcast_helper_acc
+ 		.mode		= 0644,
+ 		.proc_handler	= mcast_helper_accl_sysctl_call_tables,
+ 	},
+-	{ }
+-
+ };
+ #endif /* CONFIG_SYSCTL */
+ 
+@@ -2782,7 +2777,7 @@ static int __init mcast_helper_init_modu
+ 	       "Registration is a success", MAJOR(mch_major));
+ 
+ 	/* Create device class (before allocation of the array of devices) */
+-	mcast_class = class_create(THIS_MODULE, DEVICE_NAME);
++	mcast_class = class_create(DEVICE_NAME);
+ 	if (IS_ERR(mcast_class)) {
+ 		ret_val = PTR_ERR(mcast_class);
+ 		goto fail;
+@@ -2835,7 +2830,7 @@ static void __exit mcast_helper_exit_mod
+ {
+ #if IS_ENABLED(CONFIG_BRIDGE_IGMP_SNOOPING)
+ 	/* Cancel all timers */
+-	del_timer(&mch_helper_timer);
++	timer_delete(&mch_helper_timer);
+ 
+ 	mch_acl_enabled = 0;
+ 	mcast_helper_br_learning_hook = NULL;

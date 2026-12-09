@@ -1,0 +1,41 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: mcast_helper: make the proc functions static
+
+helper_proc_open(), helper_proc_open6() and mcast_helper_proc_init()
+are used in this file only and have no declaration. Kernel 6.18 builds
+with -Wmissing-prototypes, which is an error with CONFIG_WERROR.
+
+The module now builds without the -Wno-uninitialized and
+-Wno-switch-unreachable flags of the vendor package Makefile.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/mcast_helper.c
++++ b/mcast_helper.c
+@@ -2548,7 +2548,7 @@ static ssize_t mcast_debug_proc_write(st
+  *function name: helper_proc_open
+  *description  : function to open helper proc for ipv4 table entries
+  *===========================================================================*/
+-int helper_proc_open(struct inode *inode, struct file *file)
++static int helper_proc_open(struct inode *inode, struct file *file)
+ {
+ 	return single_open(file, mcast_helper_seq_show, NULL);
+ }
+@@ -2557,7 +2557,7 @@ int helper_proc_open(struct inode *inode
+  *function name: helper_proc_open6
+  *description  : function to open helper proc for ipv6 table entries
+  *===========================================================================*/
+-int helper_proc_open6(struct inode *inode, struct file *file)
++static int helper_proc_open6(struct inode *inode, struct file *file)
+ {
+ 	return single_open(file, mcast_helper_seq_show6, NULL);
+ }
+@@ -2715,7 +2715,7 @@ static struct ctl_table mcast_helper_acc
+ };
+ #endif /* CONFIG_SYSCTL */
+ 
+-int __init mcast_helper_proc_init(void)
++static int __init mcast_helper_proc_init(void)
+ {
+ 	int ret;
+ 
