@@ -1,5 +1,21 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
+define KernelPackage/dsa-gswip-common
+  SUBMENU:=$(NETWORK_DEVICES_MENU)
+  TITLE:=Lantiq / Intel / MaxLinear GSWIP common DSA code
+  HIDDEN:=1
+  DEPENDS:=@TARGET_mxl +kmod-dsa
+  KCONFIG:=CONFIG_NET_DSA_LANTIQ_COMMON
+  FILES:=$(LINUX_DIR)/drivers/net/dsa/lantiq/lantiq_gswip_common.ko
+endef
+
+define KernelPackage/dsa-gswip-common/description
+  Functions that the DSA drivers of the GSWIP Ethernet switch family
+  share.
+endef
+
+$(eval $(call KernelPackage,dsa-gswip-common))
+
 define KernelPackage/dsa-tag-mxl-pmac
   SUBMENU:=$(NETWORK_DEVICES_MENU)
   TITLE:=DSA tag driver of the MaxLinear GSWIP 3.2 PMAC CPU port
@@ -51,6 +67,23 @@ define KernelPackage/phy-mxl-lgm-wan-serdes/description
 endef
 
 $(eval $(call KernelPackage,phy-mxl-lgm-wan-serdes))
+
+define KernelPackage/dsa-mxl-lgm-gswip
+  SUBMENU:=$(NETWORK_DEVICES_MENU)
+  TITLE:=MaxLinear Lightning Mountain GSWIP 3.2 DSA switch
+  DEPENDS:=@TARGET_mxl +kmod-dsa +kmod-dsa-tag-mxl-pmac +kmod-dsa-gswip-common \
+	+kmod-pcs-mxl-lgm-xpcs
+  KCONFIG:=CONFIG_NET_DSA_MXL_LGM_GSWIP
+  FILES:=$(LINUX_DIR)/drivers/net/dsa/lantiq/mxl-lgm-gswip.ko
+  AUTOLOAD:=$(call AutoProbe,mxl-lgm-gswip)
+endef
+
+define KernelPackage/dsa-mxl-lgm-gswip/description
+  DSA driver of the GSWIP 3.2 Ethernet switch of the MaxLinear Lightning
+  Mountain (LGM) SoC family. The CPU port is the mxl-lgm-eth device.
+endef
+
+$(eval $(call KernelPackage,dsa-mxl-lgm-gswip))
 
 define KernelPackage/phy-lgm-usb
   SUBMENU:=$(USB_MENU)

@@ -1,0 +1,34 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: phy: mxl-gpy: keep the interface mode for 10G-QXGMII
+
+A PHY that is connected with 10G-QXGMII keeps this interface mode at all
+speeds, as with USXGMII. The driver handles 10G-QXGMII as SGMII: it
+changes phydev->interface to SGMII or 2500BASE-X at link up, clears the
+SGMII ANEG enable bit at 2.5G and can restart the SGMII ANEG.
+
+Handle 10G-QXGMII as USXGMII in gpy_config_aneg() and
+gpy_update_interface().
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/phy/mxl-gpy.c
++++ b/drivers/net/phy/mxl-gpy.c
+@@ -508,6 +508,7 @@ static int gpy_config_aneg(struct phy_de
+ 		return ret;
+ 
+ 	if (phydev->interface == PHY_INTERFACE_MODE_USXGMII ||
++	    phydev->interface == PHY_INTERFACE_MODE_10G_QXGMII ||
+ 	    phydev->interface == PHY_INTERFACE_MODE_INTERNAL)
+ 		return 0;
+ 
+@@ -586,8 +587,9 @@ static int gpy_update_interface(struct p
+ {
+ 	int ret;
+ 
+-	/* Interface mode is fixed for USXGMII and integrated PHY */
++	/* Interface mode is fixed for USXGMII, 10G-QXGMII and integrated PHY */
+ 	if (phydev->interface == PHY_INTERFACE_MODE_USXGMII ||
++	    phydev->interface == PHY_INTERFACE_MODE_10G_QXGMII ||
+ 	    phydev->interface == PHY_INTERFACE_MODE_INTERNAL)
+ 		return 0;
+ 

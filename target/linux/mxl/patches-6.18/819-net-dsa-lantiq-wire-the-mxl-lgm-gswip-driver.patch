@@ -1,0 +1,40 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: dsa: lantiq: wire the Lightning Mountain GSWIP 3.2 driver into Kconfig and kbuild
+
+Hook the driver of the GSWIP 3.2 switch of the MaxLinear Lightning
+Mountain SoC family into the kernel build. The driver uses the tag of
+the PMAC CPU port, which carries the egress port to the CPU port
+Ethernet driver, and the 10G ports of the switch use the XPCS of the
+SoC as their PCS. Select the two drivers.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/dsa/lantiq/Kconfig
++++ b/drivers/net/dsa/lantiq/Kconfig
+@@ -25,3 +25,19 @@ config NET_DSA_MXL_GSW1XX
+ 	    GSW141 6 port, 4 PHYs, RGMII & SGMII
+ 	    GSW145 6 port, 4 PHYs, RGMII & SGMII/2500Base-X, industrial temperature
+ 	    GSW150 7 port, 5 PHYs, 1x GMII/RGMII, 1x RGMII
++
++config NET_DSA_MXL_LGM_GSWIP
++	tristate "MaxLinear Lightning Mountain GSWIP 3.2 switch support"
++	depends on HAS_IOMEM
++	depends on OF
++	select NET_DSA_TAG_MXL_PMAC
++	select NET_DSA_LANTIQ_COMMON
++	select PCS_MXL_LGM_XPCS
++	select REGMAP_MMIO
++	help
++	  This enables support for the GSWIP 3.2 Ethernet switch of the
++	  MaxLinear Lightning Mountain SoC family. The CPU port is PMAC 1,
++	  which the mxl-lgm-eth driver serves.
++
++	  To compile this driver as a module, choose M here. The module
++	  will be called mxl-lgm-gswip.
+--- a/drivers/net/dsa/lantiq/Makefile
++++ b/drivers/net/dsa/lantiq/Makefile
+@@ -1,3 +1,4 @@
+ obj-$(CONFIG_NET_DSA_LANTIQ_GSWIP) += lantiq_gswip.o
+ obj-$(CONFIG_NET_DSA_LANTIQ_COMMON) += lantiq_gswip_common.o
+ obj-$(CONFIG_NET_DSA_MXL_GSW1XX) += mxl-gsw1xx.o
++obj-$(CONFIG_NET_DSA_MXL_LGM_GSWIP) += mxl-lgm-gswip.o

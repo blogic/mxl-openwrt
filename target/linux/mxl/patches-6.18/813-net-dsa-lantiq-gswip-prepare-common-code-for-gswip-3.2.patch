@@ -1,0 +1,396 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: dsa: lantiq: gswip: prepare the common code for GSWIP 3.2
+
+Changes to the common GSWIP code that the DSA driver of the GSWIP 3.2
+switch of the MaxLinear Lightning Mountain SoC family needs. Nothing
+changes for GSWIP 2.x and GSW1xx.
+
+GSWIP 3.x has PCE tables with up to 34 key words, 4 mask words and 31
+value words. The words beyond the GSWIP 2.x set are in further register
+blocks below the PCE_TBL_KEY_7 register, and each table uses its own
+number of words. Widen struct gswip_pce_table_entry, add the register
+addresses of the additional words and let a variant give the word
+counts of each table in struct gswip_hw_info. A variant that gives no
+word counts keeps 8 key words, 1 mask word and 5 value words for every
+table. The registers of these words and the order of the accesses are
+the same as before.
+
+A variant driver with its own switch operations needs the access to
+the PCE tables. Move struct gswip_pce_table_entry to the header and
+export gswip_pce_table_entry_read() and gswip_pce_table_entry_write().
+
+gswip_pce_table_entry_read() accepts key_mode, but it starts the search
+without the key: it writes the table address and never writes the key
+registers. No caller read by key so far. For a read by key, write the
+key words before the search starts, and read the address register back
+afterwards. The switch stores the index of the entry that it found
+there. The valid flag of the control register tells if an entry has the
+key. A read by address does not change.
+
+The bridge, VLAN, FDB and MAC code of the common functions implements
+the GSWIP 2.x object model and uses the MDIO and xMII register blocks.
+GSWIP 3.x has other objects (CTP, bridge port, bridge) and has no such
+blocks. Let a variant give its own dsa_switch_ops and phylink_mac_ops
+in struct gswip_hw_info. gswip_probe_common() uses the common
+operations if a variant gives none.
+
+Add the value of the version register of GSWIP 3.2, the capability
+registers and the fields that give the number of ports, queues, PMACs,
+bridges, bridge ports and CTPs and the sizes of the MAC, multicast,
+VLAN filter and extended VLAN tables.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/dsa/lantiq/lantiq_gswip.h
++++ b/drivers/net/dsa/lantiq/lantiq_gswip.h
+@@ -91,6 +91,22 @@
+ #define GSWIP_SWRES			0x000
+ #define  GSWIP_SWRES_R1			BIT(1)	/* GSWIP Software reset */
+ #define  GSWIP_SWRES_R0			BIT(0)	/* GSWIP Hardware reset */
++#define GSWIP_CAP_0_12(x)		(0x006 + (x))
++#define GSWIP_CAP_13_18(x)		(0x016 + ((x) - 13))
++#define  GSWIP_CAP_1_PPORTS		GENMASK(3, 0)
++#define  GSWIP_CAP_1_VPORTS		GENMASK(7, 4)
++#define  GSWIP_CAP_1_QUEUE		GENMASK(14, 8)
++#define  GSWIP_CAP_8_MCAST		GENMASK(12, 0)
++#define  GSWIP_CAP_10_MACBT		GENMASK(12, 0)
++#define  GSWIP_CAP_13_EVLAN		GENMASK(3, 0)
++#define  GSWIP_CAP_13_PMAC		GENMASK(15, 12)
++#define  GSWIP_CAP_16_VLANMAP		GENMASK(3, 0)
++#define  GSWIP_CAP_16_MCASTHW		BIT(5)
++#define  GSWIP_CAP_17_BRGPT		GENMASK(3, 0)
++#define  GSWIP_CAP_17_BRG		GENMASK(7, 4)
++#define  GSWIP_CAP_17_PMAP		GENMASK(11, 8)
++#define  GSWIP_CAP_18_CTP		GENMASK(15, 0)
++#define GSWIP_NUM_CAPS			19
+ #define GSWIP_VERSION			0x013
+ #define  GSWIP_VERSION_REV_MASK		GENMASK(7, 0)
+ #define  GSWIP_VERSION_MOD_MASK		GENMASK(15, 8)
+@@ -100,6 +116,7 @@
+ #define   GSWIP_VERSION_2_1		0x021
+ #define   GSWIP_VERSION_2_2		0x122
+ #define   GSWIP_VERSION_2_2_ETC		0x022
++#define   GSWIP_VERSION_3_2		0x032
+ /* The hardware has the 'major/minor' version bytes in the wrong order
+  * preventing numerical comparisons. Swap the bytes of the 16-bit value
+  * to end up with REV being the most significant byte and MOD being the
+@@ -126,9 +143,17 @@
+ #define  GSWIP_BM_CTRL_RMON_RAM2_RES	BIT(1)	/* Software Reset for RMON RAM 2 */
+ 
+ /* PCE */
++#define GSWIP_PCE_TBL_VAL_26_30(x)	(0x409 - ((x) - 26))
++#define GSWIP_PCE_TBL_KEY_16_33(x)	(0x41F - ((x) - 16))
++#define GSWIP_PCE_TBL_VAL_16_25(x)	(0x429 - ((x) - 16))
++#define GSWIP_PCE_TBL_MASK_1_3(x)	(0x42D - (x))
++#define GSWIP_PCE_TBL_VAL_5_15(x)	(0x437 - ((x) - 5))
+ #define GSWIP_PCE_TBL_KEY(x)		(0x447 - (x))
+ #define GSWIP_PCE_TBL_MASK		0x448
+ #define GSWIP_PCE_TBL_VAL(x)		(0x44D - (x))
++#define GSWIP_PCE_TBL_KEY_WORDS		34
++#define GSWIP_PCE_TBL_MASK_WORDS	4
++#define GSWIP_PCE_TBL_VAL_WORDS		31
+ #define GSWIP_PCE_TBL_ADDR		0x44E
+ #define GSWIP_PCE_TBL_CTRL		0x44F
+ #define  GSWIP_PCE_TBL_CTRL_BAS		BIT(15)
+@@ -252,6 +277,12 @@ struct gswip_pce_microcode {
+ 	u16 val_0;
+ };
+ 
++struct gswip_pce_table_shape {
++	u8 num_key;
++	u8 num_mask;
++	u8 num_val;
++};
++
+ struct gswip_hw_info {
+ 	int max_ports;
+ 	unsigned int allowed_cpu_ports;
+@@ -260,6 +291,8 @@ struct gswip_hw_info {
+ 	bool supports_2500m;
+ 	const struct gswip_pce_microcode (*pce_microcode)[];
+ 	size_t pce_microcode_size;
++	const struct gswip_pce_table_shape *pce_table_shapes;
++	unsigned int num_pce_tables;
+ 	enum dsa_tag_protocol tag_protocol;
+ 
+ 	int (*setup)(struct dsa_switch *ds);
+@@ -268,6 +301,8 @@ struct gswip_hw_info {
+ 	struct phylink_pcs *(*mac_select_pcs)(struct phylink_config *config,
+ 					      phy_interface_t interface);
+ 	int (*port_setup)(struct dsa_switch *ds, int port);
++	const struct dsa_switch_ops *switch_ops;
++	const struct phylink_mac_ops *phylink_mac_ops;
+ };
+ 
+ struct gswip_gphy_fw {
+@@ -299,6 +334,22 @@ struct gswip_priv {
+ 	u16 version;
+ };
+ 
++struct gswip_pce_table_entry {
++	u16 index;      // PCE_TBL_ADDR.ADDR = pData->table_index
++	u16 table;      // PCE_TBL_CTRL.ADDR = pData->table
++	u16 key[GSWIP_PCE_TBL_KEY_WORDS];
++	u16 val[GSWIP_PCE_TBL_VAL_WORDS];
++	u16 mask[GSWIP_PCE_TBL_MASK_WORDS];
++	u8 gmap;
++	bool type;
++	bool valid;
++	bool key_mode;
++};
++
+ int gswip_probe_common(struct gswip_priv *priv, u32 version);
++int gswip_pce_table_entry_read(struct gswip_priv *priv,
++			       struct gswip_pce_table_entry *tbl);
++int gswip_pce_table_entry_write(struct gswip_priv *priv,
++				struct gswip_pce_table_entry *tbl);
+ 
+ #endif /* __LANTIQ_GSWIP_H */
+--- a/drivers/net/dsa/lantiq/lantiq_gswip_common.c
++++ b/drivers/net/dsa/lantiq/lantiq_gswip_common.c
+@@ -43,16 +43,10 @@
+ #include <linux/regmap.h>
+ #include <net/dsa.h>
+ 
+-struct gswip_pce_table_entry {
+-	u16 index;      // PCE_TBL_ADDR.ADDR = pData->table_index
+-	u16 table;      // PCE_TBL_CTRL.ADDR = pData->table
+-	u16 key[8];
+-	u16 val[5];
+-	u16 mask;
+-	u8 gmap;
+-	bool type;
+-	bool valid;
+-	bool key_mode;
++static const struct gswip_pce_table_shape gswip_pce_table_shape_2x = {
++	.num_key = 8,
++	.num_mask = 1,
++	.num_val = 5,
+ };
+ 
+ struct gswip_rmon_cnt_desc {
+@@ -219,9 +213,65 @@ out_put_node:
+ 	return err;
+ }
+ 
+-static int gswip_pce_table_entry_read(struct gswip_priv *priv,
+-				      struct gswip_pce_table_entry *tbl)
++static const struct gswip_pce_table_shape *
++gswip_pce_table_shape(struct gswip_priv *priv, u16 table)
+ {
++	const struct gswip_hw_info *hw_info = priv->hw_info;
++
++	if (!hw_info->pce_table_shapes)
++		return &gswip_pce_table_shape_2x;
++
++	if (table >= hw_info->num_pce_tables)
++		return NULL;
++
++	return &hw_info->pce_table_shapes[table];
++}
++
++static u32 gswip_pce_tbl_key_reg(unsigned int word)
++{
++	if (word < 16)
++		return GSWIP_PCE_TBL_KEY(word);
++
++	return GSWIP_PCE_TBL_KEY_16_33(word);
++}
++
++static u32 gswip_pce_tbl_mask_reg(unsigned int word)
++{
++	if (word < 1)
++		return GSWIP_PCE_TBL_MASK;
++
++	return GSWIP_PCE_TBL_MASK_1_3(word);
++}
++
++static u32 gswip_pce_tbl_val_reg(unsigned int word)
++{
++	if (word < 5)
++		return GSWIP_PCE_TBL_VAL(word);
++
++	if (word < 16)
++		return GSWIP_PCE_TBL_VAL_5_15(word);
++
++	if (word < 26)
++		return GSWIP_PCE_TBL_VAL_16_25(word);
++
++	return GSWIP_PCE_TBL_VAL_26_30(word);
++}
++
++/**
++ * gswip_pce_table_entry_read() - read one entry of a PCE table
++ * @priv: switch instance
++ * @tbl: entry to read; the caller sets table and key_mode, and either the
++ *	index or, for a read by key, the key words. A read by key returns
++ *	the index of the entry and clears the valid flag if no entry has
++ *	the key.
++ *
++ * Return: 0 on success, -EINVAL for a table that the switch does not have,
++ * or the error of the register access.
++ */
++int gswip_pce_table_entry_read(struct gswip_priv *priv,
++			       struct gswip_pce_table_entry *tbl)
++{
++	const struct gswip_pce_table_shape *shape;
+ 	int i;
+ 	int err;
+ 	u32 crtl;
+@@ -229,6 +279,10 @@ static int gswip_pce_table_entry_read(st
+ 	u16 addr_mode = tbl->key_mode ? GSWIP_PCE_TBL_CTRL_OPMOD_KSRD :
+ 					GSWIP_PCE_TBL_CTRL_OPMOD_ADRD;
+ 
++	shape = gswip_pce_table_shape(priv, tbl->table);
++	if (!shape)
++		return -EINVAL;
++
+ 	mutex_lock(&priv->pce_table_lock);
+ 
+ 	err = gswip_switch_r_timeout(priv, GSWIP_PCE_TBL_CTRL,
+@@ -236,7 +290,14 @@ static int gswip_pce_table_entry_read(st
+ 	if (err)
+ 		goto out_unlock;
+ 
+-	regmap_write(priv->gswip, GSWIP_PCE_TBL_ADDR, tbl->index);
++	if (tbl->key_mode) {
++		for (i = 0; i < shape->num_key; i++)
++			regmap_write(priv->gswip, gswip_pce_tbl_key_reg(i),
++				     tbl->key[i]);
++	} else {
++		regmap_write(priv->gswip, GSWIP_PCE_TBL_ADDR, tbl->index);
++	}
++
+ 	regmap_write_bits(priv->gswip, GSWIP_PCE_TBL_CTRL,
+ 			  GSWIP_PCE_TBL_CTRL_ADDR_MASK |
+ 			  GSWIP_PCE_TBL_CTRL_OPMOD_MASK |
+@@ -248,24 +309,26 @@ static int gswip_pce_table_entry_read(st
+ 	if (err)
+ 		goto out_unlock;
+ 
+-	for (i = 0; i < ARRAY_SIZE(tbl->key); i++) {
+-		err = regmap_read(priv->gswip, GSWIP_PCE_TBL_KEY(i), &tmp);
++	for (i = 0; i < shape->num_key; i++) {
++		err = regmap_read(priv->gswip, gswip_pce_tbl_key_reg(i), &tmp);
+ 		if (err)
+ 			goto out_unlock;
+ 		tbl->key[i] = tmp;
+ 	}
+-	for (i = 0; i < ARRAY_SIZE(tbl->val); i++) {
+-		err = regmap_read(priv->gswip, GSWIP_PCE_TBL_VAL(i), &tmp);
++	for (i = 0; i < shape->num_val; i++) {
++		err = regmap_read(priv->gswip, gswip_pce_tbl_val_reg(i), &tmp);
+ 		if (err)
+ 			goto out_unlock;
+ 		tbl->val[i] = tmp;
+ 	}
+ 
+-	err = regmap_read(priv->gswip, GSWIP_PCE_TBL_MASK, &tmp);
+-	if (err)
+-		goto out_unlock;
++	for (i = 0; i < shape->num_mask; i++) {
++		err = regmap_read(priv->gswip, gswip_pce_tbl_mask_reg(i), &tmp);
++		if (err)
++			goto out_unlock;
++		tbl->mask[i] = tmp;
++	}
+ 
+-	tbl->mask = tmp;
+ 	err = regmap_read(priv->gswip, GSWIP_PCE_TBL_CTRL, &crtl);
+ 	if (err)
+ 		goto out_unlock;
+@@ -274,21 +337,43 @@ static int gswip_pce_table_entry_read(st
+ 	tbl->valid = !!(crtl & GSWIP_PCE_TBL_CTRL_VLD);
+ 	tbl->gmap = (crtl & GSWIP_PCE_TBL_CTRL_GMAP_MASK) >> 7;
+ 
++	if (tbl->key_mode) {
++		err = regmap_read(priv->gswip, GSWIP_PCE_TBL_ADDR, &tmp);
++		if (err)
++			goto out_unlock;
++		tbl->index = tmp;
++	}
++
+ out_unlock:
+ 	mutex_unlock(&priv->pce_table_lock);
+ 
+ 	return err;
+ }
++EXPORT_SYMBOL_GPL(gswip_pce_table_entry_read);
+ 
+-static int gswip_pce_table_entry_write(struct gswip_priv *priv,
+-				       struct gswip_pce_table_entry *tbl)
++/**
++ * gswip_pce_table_entry_write() - write one entry of a PCE table
++ * @priv: switch instance
++ * @tbl: entry to write; the caller sets table, index, key_mode, the key,
++ *	value and mask words, and the type, valid and gmap flags
++ *
++ * Return: 0 on success, -EINVAL for a table that the switch does not have,
++ * or the error of the register access.
++ */
++int gswip_pce_table_entry_write(struct gswip_priv *priv,
++				struct gswip_pce_table_entry *tbl)
+ {
++	const struct gswip_pce_table_shape *shape;
+ 	int i;
+ 	int err;
+ 	u32 crtl;
+ 	u16 addr_mode = tbl->key_mode ? GSWIP_PCE_TBL_CTRL_OPMOD_KSWR :
+ 					GSWIP_PCE_TBL_CTRL_OPMOD_ADWR;
+ 
++	shape = gswip_pce_table_shape(priv, tbl->table);
++	if (!shape)
++		return -EINVAL;
++
+ 	mutex_lock(&priv->pce_table_lock);
+ 
+ 	err = gswip_switch_r_timeout(priv, GSWIP_PCE_TBL_CTRL,
+@@ -304,18 +389,22 @@ static int gswip_pce_table_entry_write(s
+ 			  GSWIP_PCE_TBL_CTRL_OPMOD_MASK,
+ 			  tbl->table | addr_mode);
+ 
+-	for (i = 0; i < ARRAY_SIZE(tbl->key); i++)
+-		regmap_write(priv->gswip, GSWIP_PCE_TBL_KEY(i), tbl->key[i]);
+-
+-	for (i = 0; i < ARRAY_SIZE(tbl->val); i++)
+-		regmap_write(priv->gswip, GSWIP_PCE_TBL_VAL(i), tbl->val[i]);
++	for (i = 0; i < shape->num_key; i++)
++		regmap_write(priv->gswip, gswip_pce_tbl_key_reg(i),
++			     tbl->key[i]);
++
++	for (i = 0; i < shape->num_val; i++)
++		regmap_write(priv->gswip, gswip_pce_tbl_val_reg(i),
++			     tbl->val[i]);
+ 
+ 	regmap_write_bits(priv->gswip, GSWIP_PCE_TBL_CTRL,
+ 			  GSWIP_PCE_TBL_CTRL_ADDR_MASK |
+ 			  GSWIP_PCE_TBL_CTRL_OPMOD_MASK,
+ 			  tbl->table | addr_mode);
+ 
+-	regmap_write(priv->gswip, GSWIP_PCE_TBL_MASK, tbl->mask);
++	for (i = 0; i < shape->num_mask; i++)
++		regmap_write(priv->gswip, gswip_pce_tbl_mask_reg(i),
++			     tbl->mask[i]);
+ 
+ 	regmap_read(priv->gswip, GSWIP_PCE_TBL_CTRL, &crtl);
+ 	crtl &= ~(GSWIP_PCE_TBL_CTRL_TYPE | GSWIP_PCE_TBL_CTRL_VLD |
+@@ -335,6 +424,7 @@ static int gswip_pce_table_entry_write(s
+ 
+ 	return err;
+ }
++EXPORT_SYMBOL_GPL(gswip_pce_table_entry_write);
+ 
+ /* Add the LAN port into a bridge with the CPU port by
+  * default. This prevents automatic forwarding of
+@@ -1694,8 +1784,9 @@ int gswip_probe_common(struct gswip_priv
+ 
+ 	priv->ds->dev = priv->dev;
+ 	priv->ds->num_ports = priv->hw_info->max_ports;
+-	priv->ds->ops = &gswip_switch_ops;
+-	priv->ds->phylink_mac_ops = &gswip_phylink_mac_ops;
++	priv->ds->ops = priv->hw_info->switch_ops ?: &gswip_switch_ops;
++	priv->ds->phylink_mac_ops = priv->hw_info->phylink_mac_ops ?:
++				    &gswip_phylink_mac_ops;
+ 	priv->ds->priv = priv;
+ 
+ 	/* The hardware has the 'major/minor' version bytes in the wrong order

@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/dsa/maxlinear,lgm-gswip.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MaxLinear Lightning Mountain GSWIP 3.2 Ethernet switch
+
+maintainers:
+  - John Crispin <john@phrozen.org>
+
+description:
+  The Ethernet switch of the Lightning Mountain SoC family is a GSWIP 3.2
+  core. Ports 0, 1 and 11 are PMAC ports towards the SoC. Port 1 is the CPU
+  port that the maxlinear,lgm-eth device serves. Ports 2 to 10 have an XGMAC
+  each. An adaption block gives access to the XGMAC registers and holds the
+  per-port link configuration. The XGMAC of port 2 is the master of the
+  MDIO bus.
+
+$ref: dsa.yaml#/$defs/ethernet-ports
+
+properties:
+  compatible:
+    const: maxlinear,lgm-gswip
+
+  reg:
+    items:
+      - description: switch core
+      - description: adaption block
+      - description: legacy MAC block
+
+  reg-names:
+    items:
+      - const: core
+      - const: adaption
+      - const: lmac
+
+  clocks:
+    items:
+      - description: gate clock of the switch core
+
+  clock-names:
+    items:
+      - const: switch
+
+  resets:
+    maxItems: 1
+
+  mdio:
+    $ref: /schemas/net/mdio.yaml#
+    unevaluatedProperties: false
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/intel,lgm-clk.h>
+
+    switch@e7150000 {
+        compatible = "maxlinear,lgm-gswip";
+        reg = <0xe7150000 0x4000>, <0xe7140000 0x2000>,
+              <0xe7142000 0x3000>;
+        reg-names = "core", "adaption", "lmac";
+        clocks = <&cgu0 LGM_GCLK_GSWIPO>;
+        clock-names = "switch";
+        resets = <&rcu0 0x70 8>;
+
+        ethernet-ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            port@1 {
+                reg = <1>;
+                ethernet = <&cpu_port>;
+                phy-mode = "internal";
+
+                fixed-link {
+                    speed = <10000>;
+                    full-duplex;
+                };
+            };
+
+            port@5 {
+                reg = <5>;
+                label = "lan2";
+                phy-mode = "10g-qxgmii";
+                managed = "in-band-status";
+                phy-handle = <&gphy0>;
+            };
+        };
+
+        mdio {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            gphy0: ethernet-phy@10 {
+                compatible = "ethernet-phy-id67c9.dc00";
+                reg = <0x10>;
+            };
+        };
+    };
