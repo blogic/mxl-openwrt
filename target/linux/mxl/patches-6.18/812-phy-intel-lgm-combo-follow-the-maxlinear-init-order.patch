@@ -1,0 +1,85 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] phy: intel: lgm-combo: follow the init order of the MaxLinear driver
+
+The MaxLinear driver of the combo PHY waits for SRAM_INIT_DONE in
+PCIE_PHY_SRAM_CSR after the reset, in every mode, before it sets
+SRAM_EXT_LD_DONE. intel_cbphy_init() sets SRAM_EXT_LD_DONE about a
+microsecond after the reset is released and does not look at that bit.
+Wait for SRAM_INIT_DONE before the driver sets SRAM_EXT_LD_DONE, with
+the poll interval and the timeout of the MaxLinear driver. Switch the
+PHY off again if the bit does not come.
+
+intel_cbphy_iphy_power_on() pulses the reset of the combo PHY first
+and then writes the combo mode and enables the lane clock in the HSIO
+block. The MaxLinear kernel driver and the MaxLinear U-Boot driver both
+do it the other way round: they select the mode and enable the lane
+clock, and only then release the reset. Use the same order. It is the
+order with which the MaxLinear system runs the XPCS mode on the
+MxL25641-HDK-6.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/phy/intel/phy-intel-lgm-combo.c
++++ b/drivers/phy/intel/phy-intel-lgm-combo.c
+@@ -26,6 +26,7 @@
+ 
+ #define PCIE_PHY_SRAM_CSR	0x08
+ #define PCIE_PHY_SRAM_LD_DONE	BIT(1)
++#define PCIE_PHY_SRAM_INIT_DONE	BIT(2)
+ 
+ #define PCS_XF_ATE_OVRD_IN_2	0x3008
+ #define ADAPT_REQ_MSK		GENMASK(5, 4)
+@@ -283,8 +284,6 @@ static int intel_cbphy_iphy_power_on(str
+ 			goto clk_err;
+ 		}
+ 
+-		intel_cbphy_rst_assert(cbphy);
+-		intel_cbphy_rst_deassert(cbphy);
+ 		ret = intel_cbphy_set_mode(cbphy);
+ 		if (ret)
+ 			goto clk_err;
+@@ -296,6 +295,11 @@ static int intel_cbphy_iphy_power_on(str
+ 		goto clk_err;
+ 	}
+ 
++	if (!cbphy->init_cnt) {
++		intel_cbphy_rst_assert(cbphy);
++		intel_cbphy_rst_deassert(cbphy);
++	}
++
+ 	ret = reset_control_deassert(iphy->app_rst);
+ 	if (ret) {
+ 		dev_err(cbphy->dev, "PHY(%u:%u) reset deassert failed!\n",
+@@ -345,6 +349,7 @@ static int intel_cbphy_init(struct phy *
+ {
+ 	struct intel_cbphy_iphy *iphy = phy_get_drvdata(phy);
+ 	struct intel_combo_phy *cbphy = iphy->parent;
++	u32 val;
+ 	int ret;
+ 
+ 	mutex_lock(&cbphy->lock);
+@@ -358,6 +363,13 @@ static int intel_cbphy_init(struct phy *
+ 			goto err;
+ 	}
+ 
++	ret = readl_poll_timeout(cbphy->app_base + PCIE_PHY_SRAM_CSR, val,
++				 val & PCIE_PHY_SRAM_INIT_DONE, 1, 1000);
++	if (ret) {
++		dev_err(cbphy->dev, "PHY SRAM init timed out\n");
++		goto err_power_off;
++	}
++
+ 	cbphy->init_cnt++;
+ 
+ 	combo_phy_w32_off_mask(cbphy->app_base, PCIE_PHY_SRAM_CSR,
+@@ -370,6 +382,10 @@ static int intel_cbphy_init(struct phy *
+ 	mdelay(15);
+ 	return 0;
+ 
++err_power_off:
++	if (cbphy->phy_mode == PHY_PCIE_MODE)
++		intel_cbphy_iphy_cfg(iphy, intel_cbphy_pcie_dis_pad_refclk);
++	intel_cbphy_iphy_cfg(iphy, intel_cbphy_iphy_power_off);
+ err:
+ 	mutex_unlock(&cbphy->lock);
+ 
