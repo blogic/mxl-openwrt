@@ -25,6 +25,8 @@ KERNELNAME:=bzImage
 include $(INCLUDE_DIR)/target.mk
 
 DEFAULT_PACKAGES += \
+	e2fsprogs \
+	kmod-fs-ext4 \
 	kmod-gpio-button-hotplug \
 	uboot-envtools
 

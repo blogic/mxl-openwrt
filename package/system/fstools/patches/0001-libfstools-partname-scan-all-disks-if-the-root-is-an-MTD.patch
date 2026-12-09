@@ -1,0 +1,37 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] libfstools: partname: scan all disks if the root is an MTD
+ block device
+
+partname_volume_find() looks for the rootfs_data partition on the disk
+that the root= parameter names. A boot loader can load the root
+filesystem into RAM and pass root=/dev/mtdblockN (phram) while
+rootfs_data is a GPT partition of the eMMC. An MTD block device has no
+partitions, so the lookup finds nothing.
+
+Honour fstools_partname_fallback_scan=1 in that case as well and look
+for the partition on any block device.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/libfstools/partname.c
++++ b/libfstools/partname.c
+@@ -86,6 +86,7 @@ static struct volume *partname_volume_fi
+ 	int j;
+ 	bool found = false;
+ 	bool allow_fallback = false;
++	bool root_is_disk = false;
+ 	bool has_root = false;
+ 	glob_t gl;
+
+@@ -109,7 +110,10 @@ static struct volume *partname_volume_fi
+ 	if (get_var_from_file("/proc/cmdline", "root", rootparam, sizeof(rootparam)))
+ 		has_root = true;
+
+-	if (has_root && rootparam[0] == '/') {
++	if (has_root && rootparam[0] == '/')
++		root_is_disk = !allow_fallback || strncmp(rootparam, "/dev/mtdblock", 13);
++
++	if (root_is_disk) {
+ 		rootdev = rootdevname(rootparam);
+ 		/* find partition on same device as rootfs */
+ 		snprintf(ueventgstr, sizeof(ueventgstr), "%s/%s/*/uevent", block_dir_name, rootdev);

@@ -22,15 +22,15 @@ define Device/Default
   KERNEL_LOADADDR	:= $(KERNEL_LOADADDR)
   DEVICE_DTS_DIR 	:= ../dts
   DEVICE_DTS_LOADADDR	:= 0x08000000
-  KERNEL		= kernel-bin | gzip | \
-			  fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL		:= kernel-bin | gzip | uImage gzip
   KERNEL_INITRAMFS	= kernel-bin | gzip | \
 			  fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
-  KERNEL_SUFFIX		:= .itb
   KERNEL_INITRAMFS_SUFFIX := .itb
   FILESYSTEMS		:= squashfs
   IMAGES		:= sysupgrade.bin
-  IMAGE/sysupgrade.bin	:= append-kernel | append-rootfs | pad-rootfs | append-metadata
+  IMAGE/sysupgrade.bin	= sysupgrade-tar \
+			  dtb=$$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb | \
+			  append-metadata
 endef
 
 include $(SUBTARGET).mk
