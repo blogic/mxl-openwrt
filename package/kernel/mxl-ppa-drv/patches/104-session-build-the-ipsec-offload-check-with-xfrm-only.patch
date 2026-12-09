@@ -1,0 +1,35 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ppa: build the IPsec offload check of a session with XFRM only
+
+ppa_is_unsupported_dp() rejects a CPU bound session whose input
+transformation state has no offload handle. It reads the state with
+xfrm_input_state(), which the kernel defines only with CONFIG_XFRM. The
+vendor kernel has XFRM for its VPN offload. This kernel has no XFRM, so
+the file does not build. Without XFRM skb_sec_path() returns NULL, so
+the branch never runs. Build it with CONFIG_XFRM only.
+
+Vendor issue K93.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/src/ppa_api/ppa_api_session.c
++++ b/src/ppa_api/ppa_api_session.c
+@@ -5211,7 +5211,9 @@ static bool ppa_is_unsupported_dp(struct
+ 		ppa_debug(DBG_ENABLE_MASK_DEBUG_PRINT,"(%s:%d) cpubound xlat not supported\n",
+ 			  __FUNCTION__, __LINE__);
+ 		return true;
+-	} else if (cpu_bound && sp) {
++	}
++#if IS_ENABLED(CONFIG_XFRM)
++	else if (cpu_bound && sp) {
+ 		struct xfrm_state *xs = NULL;
+ 
+ 		xs = xfrm_input_state(d->skb);
+@@ -5221,6 +5223,7 @@ static bool ppa_is_unsupported_dp(struct
+ 			return true;
+ 		}
+ 	}
++#endif
+ 
+ 	/* CPU_BOUND + IP fragments are unsupported: terminating/originating
+ 	 * flows can't be offloaded when the L4 header is split across frags

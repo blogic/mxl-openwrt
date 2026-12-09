@@ -1,0 +1,421 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ppa: port to the 6.18 kernel API
+
+Port the stack adaptation layer (ppa_drv_stack_al), the LGM hardware
+abstraction (lgm_pp_hal_drv) and the PPA API (ppa_api) from the
+vendor kernel 5.15 to 6.18.
+
+Stack adaptation layer:
+
+struct flowi4 has no flowi4_tos. The route lookups for the base device
+and the next hop of a tunnel set flowi4_dscp from the TOS byte of the
+tunnel header with inet_dsfield_to_dscp(), as ip_tunnel_bind_dev() of
+the 6.18 kernel does. The lookup now matches on the six DSCP bits. The
+RT_TOS() mask of the 5.15 code is gone from the kernel lookup too.
+
+The output flags of an IP tunnel are a bitmap. ppa_is_gre_netif() and
+ppa_is_gre_netif_type() keep a pointer to the bitmap and test
+IP_TUNNEL_SEQ_BIT. Without a GRE device the result stays 0.
+
+hrtimer_init() is gone: ppa_hrt_init() calls hrtimer_setup() with the
+callback.
+
+access_ok() takes a user pointer on x86. ppa_ioc_access_ok() casts its
+32 bit address argument. The version ladder goes away, because no
+branch of it builds.
+
+ip_route_input_noref() takes a dscp_t and returns a drop reason.
+ppa_do_ip_route() passes ip4h_dscp() and returns -EINVAL for a drop
+reason and 0 for none, as bpf_lwt_input_reroute() does.
+
+LGM hardware abstraction:
+
+inet_lookup() and inet6_lookup() have no hash table argument. They use
+the TCP table of the network namespace. lpdev_sk_lookup() drops the
+tcp_hashinfo argument.
+
+The global udp_table is not exported. __udp4_lib_lookup() and
+__udp6_lib_lookup() get the UDP table of the network namespace,
+net->ipv4.udp_table, in lpdev_sk_lookup() and in udp_sk_lookup().
+The kernel uses the same table for IPv4 and IPv6 sockets.
+
+netif_set_gso_max_size() is private to the network core. A driver sets
+its limit with netif_set_tso_max_size(). init_app_lp() calls it with the
+size that the TOE driver reports. For a size up to 64 KiB the result is
+the same as on 5.15. A larger size raises tso_max_size only. The GSO
+size of the device stays at the legacy default until an administrator
+raises it.
+
+The RPS tables are declared in net/rps.h and net/netdev_rx_queue.h. The
+socket flow table and the CPU mask are fields of net_hotdata.
+ppa_flow_steer_update() reads them from there, and the private
+declaration of rps_cpu_mask goes away.
+
+struct udp_sock keeps the GRO state as the flag UDP_FLAGS_GRO_ENABLED.
+add_routing_entry() tests it with udp_test_bit().
+
+del_timer() is timer_delete().
+
+PPA API:
+
+class_create() takes the class name only.
+
+struct net_device has no rx_dropped, tx_dropped and rx_nohandler
+counters. The core keeps them per CPU in dev->core_stats.
+ppa_get_netif_accel_stats() adds the three counters of all CPUs to the
+statistics, as dev_get_stats() of the 6.18 kernel does. A device
+without core statistics adds nothing.
+
+The qdisc_sleeping pointer of a TX queue is RCU protected.
+ppa_shutdown_scheduler_queue() reads it with rtnl_dereference() and
+sets it with rcu_assign_pointer(), as shutdown_scheduler_queue() of the
+6.18 kernel does.
+
+ip_route_input_noref() takes a dscp_t and returns a drop reason.
+swa_get_pkt_dst() passes ip4h_dscp() and tests the drop reason.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/src/platform/lgm/lgm_hw_litepath.c
++++ b/src/platform/lgm/lgm_hw_litepath.c
+@@ -33,6 +33,8 @@
+ #include <linux/net.h>
+ #include <net/tcp.h>
+ #include <net/udp.h>
++#include <net/rps.h>
++#include <net/netdev_rx_queue.h>
+ /*!
+  *      Linux header files
+  */
+@@ -125,7 +127,6 @@ static const char dummy_eth_hdr[ETH_HLEN
+ 		0x08, 0x00 };
+ 
+ #ifdef CONFIG_RFS_ACCEL
+-extern u32 rps_cpu_mask;
+ static char dbg_intf[40] = {0};
+ static uint32_t g_max_record_rps_sessions = MAX_UC_SESSION_ENTRIES;
+ /* Support for steering stats and debugfs  */
+@@ -334,13 +335,14 @@ struct sock *lpdev_sk_lookup(struct uc_s
+ 		src_ip = p_item->pkt.src_ip.ip;
+ 		dst_ip = p_item->pkt.dst_ip.ip;
+ 		if (p_item->pkt.ip_proto == IPPROTO_TCP) {
+-			sk = inet_lookup(dev_net(p_item->tx_if), &tcp_hashinfo,
++			sk = inet_lookup(dev_net(p_item->tx_if),
+ 					 NULL, 0, dst_ip, dst_port,
+ 					 src_ip, src_port, ifindex);
+ 		} else if (p_item->pkt.ip_proto == IPPROTO_UDP) {
+ 			sk = __udp4_lib_lookup(dev_net(p_item->tx_if), dst_ip,
+ 					dst_port, src_ip, src_port, ifindex,
+-					0, &udp_table, NULL);
++					0, dev_net(p_item->tx_if)->ipv4.udp_table,
++					NULL);
+ 			if (sk && !refcount_inc_not_zero(&sk->sk_refcnt))
+ 				sk = NULL;
+ 		}
+@@ -350,13 +352,14 @@ struct sock *lpdev_sk_lookup(struct uc_s
+ 		src_ip6 = (struct in6_addr *)p_item->pkt.src_ip.ip6;
+ 		dst_ip6 = (struct in6_addr *)p_item->pkt.dst_ip.ip6;
+ 		if (p_item->pkt.ip_proto == IPPROTO_TCP) {
+-			sk = inet6_lookup(dev_net(p_item->tx_if), &tcp_hashinfo,
++			sk = inet6_lookup(dev_net(p_item->tx_if),
+ 					NULL, 0, dst_ip6, dst_port,
+ 					src_ip6, src_port, ifindex);
+ 		} else {
+ 			sk = __udp6_lib_lookup(dev_net(p_item->tx_if), dst_ip6,
+ 					dst_port, src_ip6, src_port, ifindex,
+-					0, &udp_table, NULL);
++					0, dev_net(p_item->tx_if)->ipv4.udp_table,
++					NULL);
+ 			if (sk && !refcount_inc_not_zero(&sk->sk_refcnt))
+ 				sk = NULL;
+ 		}
+@@ -994,7 +997,7 @@ int32_t init_app_lp(void)
+ 			    dp_con.egp[1].qid);
+ 
+ 		if (ops)
+-			netif_set_gso_max_size(g_lpdev.dev,
++			netif_set_tso_max_size(g_lpdev.dev,
+ 					       ops->get_gso_max_size(ops->toe));
+ 	} else
+ 		pr_err("TOE driver is not ready\n");
+@@ -1339,7 +1342,7 @@ int32_t ppa_flow_steer_update(struct net
+ 		pp_hal_steer_db[sess_id].intf =  skb->dev->name;
+ 		pp_hal_steer_db[sess_id].next_dest_queue =  dest_q;
+ 
+-		sock_flow_table = rcu_dereference(rps_sock_flow_table);
++		sock_flow_table = rcu_dereference(net_hotdata.rps_sock_flow_table);
+ 		flow_table = rcu_dereference(rxqueue->rps_flow_table);
+ 		rflow = &flow_table->flows[flow_id];
+ 		pp_hal_steer_db[sess_id].current_cpu = rflow->cpu;
+@@ -1347,7 +1350,7 @@ int32_t ppa_flow_steer_update(struct net
+ 
+ 		hash = skb_get_hash((struct sk_buff *) skb);
+ 		ident = sock_flow_table->ents[hash & sock_flow_table->mask];
+-		pp_hal_steer_db[sess_id].next_cpu = ident & rps_cpu_mask;
++		pp_hal_steer_db[sess_id].next_cpu = ident & net_hotdata.rps_cpu_mask;
+ 		pp_hal_steer_db[sess_id].steer_counter++;
+ 	}
+ 	spin_unlock_bh(&g_hal_steer);
+--- a/src/platform/lgm/lgm_pp_hal.c
++++ b/src/platform/lgm/lgm_pp_hal.c
+@@ -811,7 +811,7 @@ static int dbgfs_fbm_enable_write(void *
+ 	if (!val) {
+ 		if (fbm.enable) {
+ 			fbm.enable = false;
+-			del_timer(&fbm.timer);
++			timer_delete(&fbm.timer);
+ 			pphal_fbm_enable(false);
+ 			pp_dual_tbm_set(fbm.tbm_id, &fbm.tbm);
+ 		}
+@@ -5999,7 +5999,7 @@ static int32_t udp_sk_lookup(struct pktp
+ 		*sk = __udp4_lib_lookup(dev_net(desc->skb->dev), ip_hdr(desc->skb)->saddr,
+ 				       uh->source, ip_hdr(desc->skb)->daddr, uh->dest,
+ 				       inet_iif(desc->skb), inet_sdif(desc->skb),
+-				       &udp_table, NULL);
++				       dev_net(desc->skb->dev)->ipv4.udp_table, NULL);
+ #endif
+ 		break;
+ #if IS_ENABLED(CONFIG_IPV6)
+@@ -6011,7 +6011,7 @@ static int32_t udp_sk_lookup(struct pktp
+ 				       &ipv6_hdr(desc->skb)->saddr, uh->source,
+ 				       &ipv6_hdr(desc->skb)->daddr, uh->dest,
+ 				       inet6_iif(desc->skb), inet6_sdif(desc->skb),
+-				       &udp_table, NULL);
++				       dev_net(desc->skb->dev)->ipv4.udp_table, NULL);
+ #endif
+ 		break;
+ #endif /* CONFIG_IPV6 */
+@@ -6368,7 +6368,7 @@ int32_t add_routing_entry(PPA_ROUTING_IN
+ 						return PPA_FAILURE;
+ 					}
+ 					lro_entry.lro_type = LRO_TYPE_UDP;
+-					if (!udp_sk(sk)->gro_enabled) {
++					if (!udp_test_bit(GRO_ENABLED, sk)) {
+ 						dbg("%s udp socket can't accept GRO/LRO packets", __func__);
+ 						sk_gro_support = 0;
+ 					}
+@@ -7792,7 +7792,7 @@ static int32_t pphal_fbm_gpid_update(uin
+  */
+ static void pphal_fbm_exit(void)
+ {
+-	del_timer(&fbm.timer);
++	timer_delete(&fbm.timer);
+ }
+ 
+ /**
+--- a/src/ppa_api/ppa_api_core.c
++++ b/src/ppa_api/ppa_api_core.c
+@@ -1969,6 +1969,25 @@ static int32_t ppa_add_upperif_accel_sta
+ }
+ 
+ #if defined(PPA_IF_MIB) && PPA_IF_MIB
++#ifdef PPA_IF_STAT_HELPER
++static void ppa_netif_core_stats_add(PPA_NETIF *netif, struct rtnl_link_stats64 *storage)
++{
++	const struct net_device_core_stats __percpu *p = READ_ONCE(netif->core_stats);
++	const struct net_device_core_stats *core_stats;
++	int cpu;
++
++	if (!p)
++		return;
++
++	for_each_possible_cpu(cpu) {
++		core_stats = per_cpu_ptr(p, cpu);
++		storage->rx_dropped += READ_ONCE(core_stats->rx_dropped);
++		storage->tx_dropped += READ_ONCE(core_stats->tx_dropped);
++		storage->rx_nohandler += READ_ONCE(core_stats->rx_nohandler);
++	}
++}
++#endif
++
+ int32_t ppa_get_netif_accel_stats(PPA_IFNAME *ifname, PPA_NETIF_ACCEL_STATS *p_stats, uint32_t flags, struct rtnl_link_stats64 *storage)
+ {
+ 	struct netif_info *p_info;
+@@ -2010,9 +2029,7 @@ int32_t ppa_get_netif_accel_stats(PPA_IF
+ 	 */
+ 	if (get_stats64 && get_stats64 != ppa_netif_get_stats64)
+ 		get_stats64(p_info->netif, storage);
+-	storage->rx_dropped += (unsigned long)atomic_long_read(&p_info->netif->rx_dropped);
+-	storage->tx_dropped += (unsigned long)atomic_long_read(&p_info->netif->tx_dropped);
+-	storage->rx_nohandler += (unsigned long)atomic_long_read(&p_info->netif->rx_nohandler);
++	ppa_netif_core_stats_add(p_info->netif, storage);
+ #endif
+ 
+ 	ppa_add_accel_stats(p_stats, p_info);
+--- a/src/ppa_api/ppa_api_qos_tc_logical.c
++++ b/src/ppa_api/ppa_api_qos_tc_logical.c
+@@ -725,12 +725,12 @@ static void ppa_shutdown_scheduler_queue
+ 		struct netdev_queue *dev_queue,
+ 		void *_qdisc_default)
+ {
+-	struct Qdisc *qdisc = dev_queue->qdisc_sleeping;
++	struct Qdisc *qdisc = rtnl_dereference(dev_queue->qdisc_sleeping);
+ 	struct Qdisc *qdisc_default = _qdisc_default;
+ 
+ 	if (qdisc) {
+ 		rcu_assign_pointer(dev_queue->qdisc, qdisc_default);
+-		dev_queue->qdisc_sleeping = qdisc_default;
++		rcu_assign_pointer(dev_queue->qdisc_sleeping, qdisc_default);
+ 
+ 		qdisc_put(qdisc);
+ 	}
+--- a/src/ppa_api/ppa_api_session.c
++++ b/src/ppa_api/ppa_api_session.c
+@@ -5128,12 +5128,12 @@ static bool tcp_sk_established(struct pk
+ 	dstport = pktprs_dst_port(desc->rx);
+ 
+ 	if (dir == SESSION_FLAG2_CPU_OUT) {
+-		sk = __inet_lookup_established(net, &tcp_hashinfo,
++		sk = __inet_lookup_established(net,
+ 				dst_ip.ip, htons(dstport),
+ 				src_ip.ip, srcport,
+ 				desc->skb->skb_iif, inet_sdif(desc->skb));
+ 	} else {
+-		sk = __inet_lookup_established(net, &tcp_hashinfo,
++		sk = __inet_lookup_established(net,
+ 				src_ip.ip, htons(srcport),
+ 				dst_ip.ip, dstport,
+ 				desc->skb->skb_iif, inet_sdif(desc->skb));
+--- a/src/ppa_api/ppa_api_sw_accel.c
++++ b/src/ppa_api/ppa_api_sw_accel.c
+@@ -296,9 +296,9 @@ static struct dst_entry * swa_get_pkt_ds
+ 	if(((dst=skb_dst(skb))!=NULL) && (dst->obsolete != DST_OBSOLETE_NONE)) {
+ 		return dst;
+ 	} else {
+-		int err = ip_route_input_noref(skb, ip_hdr(skb)->daddr, ip_hdr(skb)->saddr,
+-								ip_hdr(skb)->tos, netif);
+-		if (unlikely(err)) {
++		enum skb_drop_reason reason = ip_route_input_noref(skb, ip_hdr(skb)->daddr, ip_hdr(skb)->saddr,
++								ip4h_dscp(ip_hdr(skb)), netif);
++		if (unlikely(reason)) {
+ 			return NULL;
+ 		}
+ 		
+--- a/src/ppa_api/ppa_drv.c
++++ b/src/ppa_api/ppa_drv.c
+@@ -176,7 +176,7 @@ static int ppa_register_char_device(void
+ 	cdev_init(ppa_cdev, &g_ppa_dev_ops);
+ 
+ 	/* create a sysfs class for ppa */
+-	ppa_class = class_create(THIS_MODULE, "ppa");
++	ppa_class = class_create("ppa");
+ 	if(IS_ERR(ppa_class)) {
+ 		printk("Failed to create a sysfs class for ppa\n");
+ 		unregister_chrdev_region(ppa_dev, 1);
+--- a/src/ppa_api/ppa_stack_al.c
++++ b/src/ppa_api/ppa_stack_al.c
+@@ -1889,8 +1889,7 @@ EXPORT_SYMBOL(ppa_timer_add);
+ #else
+ int32_t ppa_hrt_init(PPA_HRT *p_timer, PPA_HRT_RESTART (*fnp_callback)(PPA_HRT *))
+ {
+-	hrtimer_init(p_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	p_timer->function = fnp_callback;
++	hrtimer_setup(p_timer, fnp_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	return 0;
+ 
+ }
+@@ -2178,15 +2177,7 @@ uint32_t ppa_ioc_size(uint32_t nr)
+ 
+ uint32_t ppa_ioc_access_ok(uint32_t type, uint32_t addr, uint32_t size)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+-#ifdef CONFIG_MIPS
+-	return  access_ok((void *)addr, size);
+-#else
+-	return  access_ok(addr, size);
+-#endif
+-#else
+-	return  access_ok(type, addr, size);
+-#endif
++	return  access_ok((void __user *)(unsigned long)addr, size);
+ }
+ 
+ uint32_t ppa_ioc_verify_write(void)
+@@ -2342,7 +2333,12 @@ int  ppa_get_mtu(PPA_NETIF *netif)
+ #if defined(CONFIG_PPA_TCP_LITEPATH)
+ int ppa_do_ip_route(PPA_BUF *skb, PPA_NETIF *netif)
+ {
+-	return ip_route_input_noref(skb, ip_hdr(skb)->daddr, ip_hdr(skb)->saddr, ip_hdr(skb)->tos, netif);
++	const struct iphdr *iph = ip_hdr(skb);
++	enum skb_drop_reason reason;
++
++	reason = ip_route_input_noref(skb, iph->daddr, iph->saddr, ip4h_dscp(iph), netif);
++
++	return reason ? -EINVAL : 0;
+ }
+ EXPORT_SYMBOL(ppa_do_ip_route);
+ #endif
+--- a/src/ppa_api/ppa_stack_tnl_al.c
++++ b/src/ppa_api/ppa_stack_tnl_al.c
+@@ -126,7 +126,7 @@ struct net_device* ppa_ipv4_tnl_phy(stru
+ 	if (iph->daddr) {
+ 		struct flowi4 fl;
+ 		memset(&fl,0,sizeof(fl));
+-		fl.flowi4_tos = RT_TOS(iph->tos);
++		fl.flowi4_dscp = inet_dsfield_to_dscp(iph->tos);
+ 		fl.flowi4_oif = t->parms.link;
+ 		fl.flowi4_proto = t->parms.iph.protocol;
+ 		fl.daddr = iph->daddr;
+@@ -217,7 +217,7 @@ int ppa_get_ipv4_tnl_dmac( uint8_t *mac,
+ 
+ 		struct flowi4 fl;
+ 		memset(&fl,0,sizeof(fl));
+-		fl.flowi4_tos = RT_TOS(iph->tos);
++		fl.flowi4_dscp = inet_dsfield_to_dscp(iph->tos);
+ 		fl.flowi4_oif = t->parms.link;
+ 		fl.flowi4_proto = t->parms.iph.protocol;
+ 		fl.daddr = iph->daddr;
+@@ -625,7 +625,7 @@ EXPORT_SYMBOL(ppa_pppol2tp_get_src_addr)
+  */
+ uint32_t ppa_is_gre_netif(struct net_device* dev)
+ {
+-	uint32_t t_flags = TUNNEL_SEQ;
++	const unsigned long *t_flags = NULL;
+ 
+ 	if (!dev)
+ 		return PPA_NETIF_FAIL;
+@@ -643,7 +643,7 @@ uint32_t ppa_is_gre_netif(struct net_dev
+ 	}
+ 
+ 	/* GRE with sequence number is not supported */
+-	return (t_flags & TUNNEL_SEQ)?0:1;
++	return (!t_flags || test_bit(IP_TUNNEL_SEQ_BIT, t_flags))?0:1;
+ }
+ EXPORT_SYMBOL(ppa_is_gre_netif);
+ 
+@@ -907,7 +907,7 @@ uint32_t ppa_is_gre_netif_type(struct ne
+ 		uint8_t* isIPv4Gre,
+ 		uint8_t* isGreTap)
+ {
+-	uint32_t t_flags = TUNNEL_SEQ;
++	const unsigned long *t_flags = NULL;
+ 
+ 	if (!dev)
+ 		return PPA_NETIF_FAIL;
+@@ -929,7 +929,7 @@ uint32_t ppa_is_gre_netif_type(struct ne
+ 	}
+ 
+ 	ppa_debug(DBG_ENABLE_MASK_DEBUG_PRINT,"%s netdev=%s is_IPv4Gre=%d is_GreTap=%d", __FUNCTION__, dev->name, *isIPv4Gre, *isGreTap);
+-	return (t_flags & TUNNEL_SEQ)?0:1;
++	return (!t_flags || test_bit(IP_TUNNEL_SEQ_BIT, t_flags))?0:1;
+ }
+ EXPORT_SYMBOL(ppa_is_gre_netif_type);
+ 
+@@ -1362,7 +1362,7 @@ int ppa_get_6rd_dmac(struct net_device *
+ 		daddr = iph->daddr;
+ 
+ 	if (daddr) {
+-		fl.flowi4_tos = RT_TOS(iph->tos);
++		fl.flowi4_dscp = inet_dsfield_to_dscp(iph->tos);
+ 		fl.flowi4_oif = tunnel->parms.link;
+ 		fl.flowi4_proto = IPPROTO_IPV6;
+ 		fl.daddr = daddr;
+@@ -1442,7 +1442,7 @@ struct net_device *ppa_get_6rd_phyif(str
+ 	iph = &tunnel->parms.iph;
+ 
+ 	if (iph->daddr) {
+-		fl.flowi4_tos = RT_TOS(iph->tos);
++		fl.flowi4_dscp = inet_dsfield_to_dscp(iph->tos);
+ 		fl.flowi4_oif = tunnel->parms.link;
+ 		fl.flowi4_proto = IPPROTO_IPV6;
+ 		fl.daddr = iph->daddr;

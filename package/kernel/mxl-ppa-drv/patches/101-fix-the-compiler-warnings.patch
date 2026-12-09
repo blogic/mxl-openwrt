@@ -1,0 +1,795 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ppa: fix the compiler warnings
+
+The 6.18 kernel builds with -Wmissing-prototypes and
+-Wimplicit-fallthrough, and the modules build with -Werror. No
+functional change.
+
+Stack adaptation layer:
+
+Functions that only their own file uses and that are not exported
+become static: ppa_get_ipv6_hoplimit(), ppa_get_ip_ttl(),
+ppa_trace_lock_get(), ppa_trace_lock_release(), the module init and
+exit functions, ppa_get_6rd_dmac() and ppa_get_ip4ip6_dmac().
+
+ppa_api_tools.h declares the hook wrapper functions with the WRPFN_n()
+macros, and the same macros define them in ppa_api_tools.c if
+PPA_WRPFN_DEFINITION is set. In that form a macro now gives the
+prototype before the definition.
+
+The prototypes of the exported functions are in ppa_stack_al.h of the
+datapath headers.
+
+LGM hardware abstraction:
+
+Functions that only their own file uses become static: the two receive
+handlers lpdev_rx_handler() and mc_dp_rx_handler(),
+ppv4_proc_file_create(), ppv4_proc_file_remove() and 13 more functions
+of lgm_pp_hal.c, get_cpu_qid() among them.
+
+lpdev_tx(), is_lpdev() and is_lgm_special_netif() are exported for
+ppa_api. They get prototypes in lgm_hw_litepath.h and lgm_pp_hal.h.
+
+get_max_route_entries() and pphal_session_inact_cb() have no caller in
+the module. They stay global and get prototypes in lgm_pp_hal.h, so
+that no code goes away.
+
+PPA API, fall through: the Makefile switched the fall through warning
+off with -Wimplicit-fallthrough=0. Two case labels fall through on
+purpose and say so in a comment: NETDEV_CHANGEADDR in
+ppa_phy_netdevice_event() and ARPHRD_IPGRE in ppa_update_iface_info().
+Both get the fallthrough statement in place of the comment, and the
+flag goes away. No other case of the module falls through.
+
+PPA API, prototypes:
+
+Functions that only their own file uses and that are not exported
+become static: the module init and exit functions of ppa_api,
+del_filter_list(), ppa_mc_check_ip(), ppa_mc_add_entry(),
+need_checking_ppa_status_cmd(), ppa_reg_expfn(), ppa_is_tunnel_if(),
+value_to_str(), str_to_value(), str_to_num(),
+ppa_session_entry_check(), ppa_mc_session_entry_check(),
+ppa_mc_add_pp_session(), ppa_add_pp_session(),
+ppa_qos_helper_dev_del_all(), ppa_dev_get_mapped_queue() and, in the
+software acceleration module, swa_sw_out_header_len(),
+swac_update_session_meta(), swac_add_routing_entry(),
+swac_del_routing_entry(), ppa_do_sw_acceleration() and the enable,
+status and send functions that the module sets as hooks.
+
+Functions that another file uses, or that no code uses in this
+configuration, get a prototype in the header of their file:
+ppa_pitem_refcnt_inc(), ppa_pitem_refcnt_dec() and ppa_ip_compare() in
+ppa_api_core.h, Atoi() in ppa_api_proc.h,
+ppa_logical_netif_from_pktprs() in ppa_api_netif.h,
+ppa_find_sess_frm_tuple() in ppa_api_sess_helper.h,
+update_subif_port_info() in ppa_api_hal_selector.h, ppa_sw_init() and
+ppa_sw_exit() in ppa_api_sw_accel.h. The two local declarations in
+ppa_api_session.c go away.
+
+ppa_api_session.h declared ppa_session_delete() only with
+CONFIG_PPA_RT_SESS_LEARNING, but ppa_api_session.c defines it always.
+The prototype moves out of the condition.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/src/platform/lgm/lgm_hw_litepath.c
++++ b/src/platform/lgm/lgm_hw_litepath.c
+@@ -672,8 +672,9 @@ static int32_t lpdev_rx(struct sk_buff *
+  * @return PPA_SUCCESS for successful rx.
+  * @return PPA_FAILURE for error rx.
+  */
+-int32_t lpdev_rx_handler(struct net_device *rxif, struct net_device *txif,
+-	struct sk_buff *skb, int32_t len)
++static int32_t lpdev_rx_handler(struct net_device *rxif,
++				struct net_device *txif,
++				struct sk_buff *skb, int32_t len)
+ {
+ 	int32_t sess_id = -1;
+ 	char msg[SZ_64] = {0};
+--- a/src/platform/lgm/lgm_hw_litepath.h
++++ b/src/platform/lgm/lgm_hw_litepath.h
+@@ -66,6 +66,8 @@ uint16_t ppa_get_lp_subif(void);
+ struct net_device *ppa_get_lp_dev(void);
+ const char *get_lp_dummy_l2_header(void);
+ struct sock *lpdev_sk_lookup(struct uc_session_node *p_item, int ifindex);
++int lpdev_tx(struct sk_buff *skb);
++int32_t is_lpdev(struct net_device *dev);
+ 
+ static inline void set_sk_hw_learnt(struct sock *sk, u8 val)
+ {
+--- a/src/platform/lgm/lgm_pp_hal.c
++++ b/src/platform/lgm/lgm_pp_hal.c
+@@ -956,7 +956,7 @@ static inline uint16_t get_cpu_portinfo(
+ 	return 16;
+ }
+ 
+-inline uint16_t get_cpu_qid(int cpu, enum qid_path path)
++static inline uint16_t get_cpu_qid(int cpu, enum qid_path path)
+ {
+ 	if (path == QIDPATH_WIFI_RX)
+ 		return cpu_new_qid_map[cpu];
+@@ -1535,7 +1535,7 @@ static void mcdev_setup(struct net_devic
+ }
+ 
+ /*Calback invoked by dp when packets are received on g_mc_gpid */
+-int32_t mc_dp_rx_handler(struct net_device *rxif, struct net_device *txif,
++static int32_t mc_dp_rx_handler(struct net_device *rxif, struct net_device *txif,
+ 	struct sk_buff *skb, int32_t len)
+ {
+ 	struct pp_desc *ppdesc = NULL;
+@@ -4944,7 +4944,7 @@ static struct ppa_debugfs_files pphal_fb
+ 	{ "status",           0400, &dbgfs_file_fbm_status_seq_fops },
+ };
+ 
+-void ppv4_proc_file_create(void)
++static void ppv4_proc_file_create(void)
+ {
+ #if IS_ENABLED(CONFIG_PPA_BBF247_MODE1)
+ 	bbf247_sess = kzalloc(sizeof(*bbf247_sess), GFP_KERNEL);
+@@ -5005,7 +5005,7 @@ void ppv4_proc_file_create(void)
+ 	return;
+ }
+ 
+-void ppv4_proc_file_remove(void)
++static void ppv4_proc_file_remove(void)
+ {
+ 	ppa_debugfs_remove(ppa_ppv4hal_debugfs_dir,
+ 		lgm_hal_debugfs_files,
+@@ -5353,7 +5353,7 @@ static void detach_sgc(PPA_NETIF *rxif,
+ 	\brief get max number of physical ports
+ 	\return get max number of physical ports
+  */
+-uint32_t get_number_of_phys_port(void)
++static uint32_t get_number_of_phys_port(void)
+ {
+ 	/* TBD?? needed ? get the port number dynamically from the system*/
+ 
+@@ -5370,7 +5370,7 @@ uint32_t get_number_of_phys_port(void)
+ 	\param ifname	 get inteface name [ depricated ]
+ 	\return no return value
+  */
+-void get_phys_port_info(uint32_t port, uint32_t *p_flags,
++static void get_phys_port_info(uint32_t port, uint32_t *p_flags,
+ 				PPA_IFNAME ifname[PPA_IF_NAME_SIZE])
+ {
+ 	/* This function can only set the flags based on GSWIP-O configuration
+@@ -5455,7 +5455,7 @@ void get_max_route_entries(uint32_t *p_e
+ 	\param p_acc_mode	 a u32 data pointer to get acceleration mode (PPA_ACC_MODE_ROUTING / PPA_ACC_MODE_NONE)
+ 	\return no return value
+  */
+-void get_acc_mode(uint32_t f_is_lan, uint32_t *p_acc_mode)
++static void get_acc_mode(uint32_t f_is_lan, uint32_t *p_acc_mode)
+ {
+ 	if (f_is_lan)
+ 		*p_acc_mode = g_us_accel_enabled;
+@@ -5472,7 +5472,7 @@ void get_acc_mode(uint32_t f_is_lan, uin
+ 	\param p_acc_mode	 acceleration mode (PPA_ACC_MODE_ROUTING / PPA_ACC_MODE_NONE/ PPA_ACC_MODE_BRIDGING/ PPA_ACC_MODE_HYBRID)
+ 	\return no return value
+ */
+-void set_acc_mode(uint32_t f_is_lan, uint32_t acc_mode)
++static void set_acc_mode(uint32_t f_is_lan, uint32_t acc_mode)
+ {
+ 	if (f_is_lan)
+ 		g_us_accel_enabled = acc_mode;
+@@ -5705,7 +5705,7 @@ static int pktprs_push_dummy_eth_header(
+ 	return 0;
+ }
+ 
+-int32_t add_supportive_hw_route_entry(PPA_ROUTING_INFO *route)
++static int32_t add_supportive_hw_route_entry(PPA_ROUTING_INFO *route)
+ {
+ 	int32_t ret = 0;
+ 	uint32_t session_id = 0;
+@@ -6156,7 +6156,7 @@ static void litepath_nat_prepare_tx(stru
+ 	\ingroup PPA_lgm_pp_hal_GLOBAL_FUNCTIONS
+ 	\brief add one routing entry
+  */
+-int32_t add_routing_entry(PPA_ROUTING_INFO *route)
++static int32_t add_routing_entry(PPA_ROUTING_INFO *route)
+ {
+ 	int32_t ret = 0, i;
+ 	uint32_t session_id = 0;
+@@ -6782,7 +6782,7 @@ non_lro_ppv4_session:
+ 	\ingroup PPA_lgm_pp_hal_GLOBAL_FUNCTIONS
+ 	\brief add one routing entry
+ */
+-int32_t del_routing_entry(PPA_ROUTING_INFO *route)
++static int32_t del_routing_entry(PPA_ROUTING_INFO *route)
+ {
+ 	int32_t ret = 0;
+ 	struct pp_stats *stats = NULL;
+@@ -6868,7 +6868,7 @@ int32_t del_routing_entry(PPA_ROUTING_IN
+ 	\param entry	entry number got from function call "add_wan_mc_entry"
+ 	\return no return value
+  */
+-int32_t del_wan_mc_entry(PPA_MC_INFO *mc_route)
++static int32_t del_wan_mc_entry(PPA_MC_INFO *mc_route)
+ {
+ 	int32_t ret = PPA_SUCCESS;
+ 	uint16_t eg_gid;
+@@ -6904,7 +6904,7 @@ int32_t del_wan_mc_entry(PPA_MC_INFO *mc
+ 	\fn int32_t update_wan_mc_entry(PPA_MC_INFO mc_route)
+ 	\ingroup PPA_lgm_pp_hal_GLOBAL_FUNCTIONS
+ */
+-int32_t update_wan_mc_entry(PPA_MC_INFO *mc_route)
++static int32_t update_wan_mc_entry(PPA_MC_INFO *mc_route)
+ {
+ 	struct pp_sess_create_args pp_args = {0};
+ 	struct lgm_mc_args *mc_args = NULL;
+@@ -7078,7 +7078,7 @@ int32_t update_wan_mc_entry(PPA_MC_INFO
+ 	return ret;
+ }
+ 
+-void get_itf_mib(uint32_t itf, struct ppe_itf_mib *p)
++static void get_itf_mib(uint32_t itf, struct ppe_itf_mib *p)
+ {
+ }
+ 
+@@ -7091,7 +7091,7 @@ void get_itf_mib(uint32_t itf, struct pp
+ 	\param packets number of diff packets from last reading.
+ 	\return error code from switch API
+  */
+-int32_t get_routing_entry_stats_diff(uint32_t session_id, uint8_t *f_hit, uint64_t *bytes, uint64_t *packets)
++static int32_t get_routing_entry_stats_diff(uint32_t session_id, uint8_t *f_hit, uint64_t *bytes, uint64_t *packets)
+ {
+ 	int ret = PPA_SUCCESS;
+ 	struct pp_stats tmp_stats;
+@@ -7117,7 +7117,7 @@ int32_t get_routing_entry_stats_diff(uin
+ 	return ret;
+ }
+ 
+-int32_t get_mc_routing_entry_stats_diff(uint32_t session_id, uint16_t group_id,
++static int32_t get_mc_routing_entry_stats_diff(uint32_t session_id, uint16_t group_id,
+ 					uint8_t *f_hit, uint64_t *bytes, uint64_t *packets)
+ {
+ 	int ret = PPA_FAILURE;
+--- a/src/platform/lgm/lgm_pp_hal.h
++++ b/src/platform/lgm/lgm_pp_hal.h
+@@ -72,6 +72,9 @@ struct nf_node {
+ 
+ struct	lp_info * pp_hal_db_get_lp_rxinfo(int32_t sess_id);
+ bool	is_pp_sess_valid(int32_t sess_id);
++int32_t is_lgm_special_netif(struct net_device *netif);
++void pphal_session_inact_cb(struct pp_cb_args *args);
++void get_max_route_entries(uint32_t *p_entry, uint32_t *p_mc_entry);
+ 
+ /*
+  * ####################################
+--- a/src/ppa_api/Makefile
++++ b/src/ppa_api/Makefile
+@@ -16,7 +16,7 @@ ifeq ($(CONFIG_PPA_QOS),y)
+ ppa_api-objs += ppa_api_qos.o
+ endif
+ 
+-ccflags-y := -Werror -Wimplicit-fallthrough=0
++ccflags-y := -Werror
+ 
+ ifneq ($(CONFIG_PPA),)
+ ppa_api-objs += ppa_api_core.o ppa_api_misc.o ppa_api_mib.o ppa_api_proc.o 
+--- a/src/ppa_api/ppa_api_core.c
++++ b/src/ppa_api/ppa_api_core.c
+@@ -337,7 +337,7 @@ bool del_filter_entry (PPA_HAL_ID hal_id
+ 	return true;
+ }
+ 
+-bool del_filter_list (PPA_HAL_ID hal_id)
++static bool del_filter_list (PPA_HAL_ID hal_id)
+ {
+ 	FILTER_INFO *filter_node, *list_tmp;
+ 
+@@ -1180,7 +1180,7 @@ EXPORT_SYMBOL(ppa_session_bridged_flow_s
+ #endif /*CONFIG_PPA_BR_SESS_LEARNING*/
+ #endif /*CONFIG_PPA_RT_SESS_LEARNING*/
+ 
+-int32_t ppa_mc_check_ip(PPA_MC_GROUP *ppa_mc_entry)
++static int32_t ppa_mc_check_ip(PPA_MC_GROUP *ppa_mc_entry)
+ {
+ 	if(is_ip_zero(&ppa_mc_entry->ip_mc_group)) {
+ 		ppa_debug(DBG_ENABLE_MASK_DUMP_MC_GROUP, "ppa_mc_group_update not support zero ip address\n");
+@@ -1209,7 +1209,7 @@ int32_t ppa_mc_check_ip(PPA_MC_GROUP *pp
+ 	return PPA_SUCCESS;
+ }
+ 
+-int32_t ppa_mc_add_entry(PPA_MC_GROUP *ppa_mc_entry, uint32_t flags)
++static int32_t ppa_mc_add_entry(PPA_MC_GROUP *ppa_mc_entry, uint32_t flags)
+ {
+ 	struct mc_session_node *p_item;
+ 
+--- a/src/ppa_api/ppa_api_core.h
++++ b/src/ppa_api/ppa_api_core.h
+@@ -127,5 +127,10 @@ int32_t ppa_zero_ip(PPA_IPADDR ip);
+ int32_t ppa_ip_sprintf(char *buf, PPA_IPADDR ip, uint32_t flag);
+ 
+ int32_t ppa_set_switch_mode(bool mode);
++void ppa_pitem_refcnt_inc(PPA_BUF *ppa_buf);
++void ppa_pitem_refcnt_dec(PPA_BUF *ppa_buf);
++#if IS_ENABLED(CONFIG_MCAST_HELPER)
++int32_t ppa_ip_compare(IP_ADDR ip1, IP_ADDR ip2, uint32_t flag);
++#endif
+ #endif  /*  __PPA_API_CORE_H__20081103_1920__ */
+ /* @} */
+--- a/src/ppa_api/ppa_api_hal_selector.h
++++ b/src/ppa_api/ppa_api_hal_selector.h
+@@ -65,6 +65,9 @@ int32_t ppa_add_lro_entry(struct uc_sess
+ int32_t ppa_del_lro_entry(struct uc_session_node *p_item);
+ #endif
+ int32_t ppa_lro_entry_criteria(struct uc_session_node *p_item, PPA_BUF *ppa_buf, uint32_t flags);
++int32_t update_subif_port_info(struct mc_session_node *p_item,
++			       uint32_t *dest_list, uint32_t *dest_list_vap,
++			       uint16_t *subif);
+ 
+ #endif /*__PPA_API_HAL_SELECTOR_H_2014_02_28*/
+ 
+--- a/src/ppa_api/ppa_api_misc.c
++++ b/src/ppa_api/ppa_api_misc.c
+@@ -163,7 +163,7 @@ static unsigned int non_checking_cmd_lis
+ };
+ #endif
+ 
+-int32_t need_checking_ppa_status_cmd(unsigned int cmd )
++static int32_t need_checking_ppa_status_cmd(unsigned int cmd )
+ {
+ 	int check_flag = 1;
+ 	int i;
+@@ -1915,7 +1915,7 @@ int32_t ppa_session_delete(PPA_SESSION *
+  *		   Init/Cleanup API
+  * ####################################
+  */
+-void ppa_reg_expfn(void)
++static void ppa_reg_expfn(void)
+ {
+ #if IS_ENABLED(CONFIG_PPA_RT_SESS_LEARNING)
+ 	ppa_reg_export_fn(PPA_SESSION_ADD_FN, ppa_session_add, "ppa_session_add",
+--- a/src/ppa_api/ppa_api_netif.c
++++ b/src/ppa_api/ppa_api_netif.c
+@@ -1391,7 +1391,7 @@ static int ppa_phy_netdevice_event(PPA_N
+ 		break;
+ 	case NETDEV_CHANGEADDR:
+ 		ppa_update_netif_mac(netif);
+-		/* fallthrough */
++		fallthrough;
+ 	case NETDEV_CHANGENAME:
+ 		ppa_update_netif_name(netif);
+ 		break;
+@@ -1804,7 +1804,7 @@ int32_t ppa_update_iface_info(PPA_NETIF
+ 			break;
+ 		case ARPHRD_IPGRE:
+ 			is_IPv4Gre = 1;
+-			/* fallthrough */
++			fallthrough;
+ 		case ARPHRD_IP6GRE:
+ 			ifInfo->flags |= NETIF_PHY_TUNNEL | NETIF_GRE_TUNNEL;
+ 			break;
+@@ -2858,7 +2858,7 @@ void ppa_netif_put(struct netif_info *p_
+ /* This is called only from netif_update to check tunnel or any other interface
+  * on top of tunnel.
+  */
+-uint32_t ppa_is_tunnel_if(PPA_NETIF *netif)
++static uint32_t ppa_is_tunnel_if(PPA_NETIF *netif)
+ {
+ 
+ 	if ((netif->type == ARPHRD_SIT) ||
+--- a/src/ppa_api/ppa_api_netif.h
++++ b/src/ppa_api/ppa_api_netif.h
+@@ -304,6 +304,12 @@ int32_t ppa_api_netif_manager_init(void)
+ void ppa_api_netif_manager_exit(void);
+ int32_t ppa_api_netif_manager_create(void);
+ void ppa_api_netif_manager_destroy(void);
++#if IS_ENABLED(CONFIG_PPA_EXT_PKT_LEARNING)
++struct pktprs_hdr;
++PPA_NETIF *ppa_logical_netif_from_pktprs(struct pktprs_hdr *h, uint32_t dir,
++					 PPA_NETIF *base_if,
++					 struct netif_info **ifinfo);
++#endif
+ #ifdef CONFIG_RFS_ACCEL
+ int32_t ppa_flow_steer_update(struct net_device *dev, const struct sk_buff *skb, uint16_t dest_q, u32 flow_id);
+ #endif
+--- a/src/ppa_api/ppa_api_proc.c
++++ b/src/ppa_api/ppa_api_proc.c
+@@ -786,7 +786,7 @@ static ssize_t proc_write_filter(struct
+ #endif /* IS_ENABLED(CONFIG_SOC_GRX500) && IS_ENABLED(CONFIG_PPA_QOS)*/
+ 
+ 
+-char* value_to_str(int value, name_value *pxnv)
++static char* value_to_str(int value, name_value *pxnv)
+ {
+   name_value *pxtmp = pxnv;
+   while(pxtmp && pxtmp->name[0]){
+@@ -797,7 +797,7 @@ char* value_to_str(int value, name_value
+   return "Invalid";
+ }
+ 
+-uint16_t str_to_value(char *pcname, name_value *pxnv)
++static uint16_t str_to_value(char *pcname, name_value *pxnv)
+ {
+ 	name_value *pxtmp = pxnv;
+ 
+@@ -809,7 +809,7 @@ uint16_t str_to_value(char *pcname, name
+ 	return 0;
+ }
+ 
+-uint16_t str_to_num(char *str)
++static uint16_t str_to_num(char *str)
+ {
+ 	uint16_t val = 0, i = 0;
+ 	if (!str) return 0;
+--- a/src/ppa_api/ppa_api_proc.h
++++ b/src/ppa_api/ppa_api_proc.h
+@@ -84,6 +84,7 @@ void ppa_api_procfs_create(void);
+  */
+ void ppa_api_procfs_destroy(void);
+ #endif
++int Atoi(char *str);
+ 
+ /* @} */
+ #endif  /*  __PPA_API_PROC_H__20081103_2009__*/
+--- a/src/ppa_api/ppa_api_qos_helper.c
++++ b/src/ppa_api/ppa_api_qos_helper.c
+@@ -1422,7 +1422,7 @@ int32_t ppa_qos_helper_dev_del(struct ne
+  * @param void
+  * @return void
+  */
+-void ppa_qos_helper_dev_del_all(void)
++static void ppa_qos_helper_dev_del_all(void)
+ {
+ 	netdev_qos_priv *pos;
+ 
+@@ -1455,7 +1455,7 @@ void ppa_qos_helper_dev_del_all(void)
+  * @return dst_q_low and dst_q_high are updated by this API.
+  * @return PPA_SUCCESS or PPA_FAILURE.
+  */
+-int32_t ppa_dev_get_mapped_queue(PPA_NETIF *netdev, struct netdev_attr *attr)
++static int32_t ppa_dev_get_mapped_queue(PPA_NETIF *netdev, struct netdev_attr *attr)
+ {
+ 	int32_t rc = PPA_SUCCESS;
+ 
+--- a/src/ppa_api/ppa_api_sess_helper.h
++++ b/src/ppa_api/ppa_api_sess_helper.h
+@@ -92,6 +92,7 @@ void ppa_session_mc_destroy_tmplbuf(void
+ int ppa_iptable_event(PPA_NOTIFIER_BLOCK *, unsigned long, void *);
+ #endif
+ int32_t ppa_is_sess_accelable(struct uc_session_node *p_item);
++int ppa_find_sess_frm_tuple(PPA_TUPLE *tuple, PPA_NETIF *netif, uint32_t *hash, uint32_t hwhash1, uint32_t hwhash2, struct uc_session_node **pp_item);
+ /* Debug macro/routines */
+ #if 0
+ #define	ppa_session_print(p_item) printk("<%s> %s: proto:%d %pI4:%d <-> %pI4:%d count=%u\n", \
+--- a/src/ppa_api/ppa_api_session.c
++++ b/src/ppa_api/ppa_api_session.c
+@@ -5043,11 +5043,9 @@ static int32_t get_spi(struct uc_session
+ #endif /* IS_ENABLED(CONFIG_X86_INTEL_LGM) || IS_ENABLED(CONFIG_SOC_LGM) */
+ extern uint64_t ppa_nfct_counter(PPA_SESSION *);
+ PPA_SESSION * ppa_get_skb_ct_info(PPA_BUF *, uint32_t *);
+-int ppa_find_sess_frm_tuple(PPA_TUPLE *, PPA_NETIF *, uint32_t *, uint32_t, uint32_t, struct uc_session_node **);
+-PPA_NETIF *ppa_logical_netif_from_pktprs(struct pktprs_hdr *, uint32_t dir, PPA_NETIF *, struct netif_info **);
+ 
+ extern PPA_FILTER_STATS ppa_filter;
+-int32_t ppa_session_entry_check(struct uc_session_node* p_item, PPA_BUF *skb)
++static int32_t ppa_session_entry_check(struct uc_session_node* p_item, PPA_BUF *skb)
+ {
+ 	int32_t ret = PPA_SUCCESS;
+ 
+@@ -5386,7 +5384,7 @@ static inline int32_t
+ 	return ret;
+ }
+ 
+-int32_t ppa_mc_session_entry_check(struct mc_session_node *p_item, struct lgm_mc_args *mc_args)
++static int32_t ppa_mc_session_entry_check(struct mc_session_node *p_item, struct lgm_mc_args *mc_args)
+ {
+ 	FILTER_INFO entry;
+ 	FILTER_INFO *filter_node;
+@@ -5411,7 +5409,7 @@ int32_t ppa_mc_session_entry_check(struc
+ }
+ #endif /* IS_ENABLED(CONFIG_X86_INTEL_LGM) || IS_ENABLED(CONFIG_SOC_LGM) */
+ 
+-int32_t ppa_mc_add_pp_session(struct mc_session_node *p_mc_item, struct pktprs_desc *desc, struct pp_desc *ppdesc)
++static int32_t ppa_mc_add_pp_session(struct mc_session_node *p_mc_item, struct pktprs_desc *desc, struct pp_desc *ppdesc)
+ {
+ #if IS_ENABLED(CONFIG_X86_INTEL_LGM) || IS_ENABLED(CONFIG_SOC_LGM)
+ 	struct lgm_mc_args mc_args = {0};
+@@ -5473,7 +5471,7 @@ static inline bool ppa_is_xlat_sess(stru
+ 			!PKTPRS_IS_MULTI_IP(desc->tx));
+ }
+ 
+-int32_t ppa_add_pp_session(struct pktprs_desc *desc, bool drop)
++static int32_t ppa_add_pp_session(struct pktprs_desc *desc, bool drop)
+ {
+ 	int32_t ret = PPA_SUCCESS;
+ 	uint32_t flags = 0, cthash = 0;
+--- a/src/ppa_api/ppa_api_session.h
++++ b/src/ppa_api/ppa_api_session.h
+@@ -659,9 +659,9 @@ void ppa_session_put(struct uc_session_n
+ /* delete all the sessions linked to a connectiontrack hash*/
+ int32_t ppa_session_del(uint32_t hash, PPA_SESSION *p_session);
+ 
++int32_t ppa_session_delete(PPA_SESSION *, uint32_t);
+ #if IS_ENABLED(CONFIG_PPA_RT_SESS_LEARNING)
+ int32_t ppa_alloc_session(PPA_BUF *, PPA_SESSION *, uint32_t, struct uc_session_node **);
+-int32_t ppa_session_delete(PPA_SESSION *, uint32_t);
+ int32_t ppa_update_session(PPA_BUF *, struct uc_session_node *, uint32_t);
+ int32_t ppa_update_session_info(PPA_BUF *, struct uc_session_node *, uint32_t);
+ int32_t ppa_prerouting_speed_handle_frame(PPA_BUF *, struct uc_session_node *, uint32_t);
+--- a/src/ppa_api/ppa_api_sw_accel.c
++++ b/src/ppa_api/ppa_api_sw_accel.c
+@@ -224,7 +224,7 @@ static void swa_dump_skb(uint8_t *ptr, i
+ #endif
+ }
+ 
+-unsigned short swa_sw_out_header_len(uint32_t flags, uint32_t flag2,
++static unsigned short swa_sw_out_header_len(uint32_t flags, uint32_t flag2,
+ 					unsigned short *ethtype) /* ETH type of outgoing packet */
+ {
+ 	uint16_t headerlength = 0;
+@@ -397,7 +397,7 @@ static uint32_t ppa_form_l2tp_tunnel(con
+ /* This function reads the necessary information for software acceleation from	skb and updates the p_item 
+ *
+ */
+-int32_t swac_update_session_meta(PPA_SESSMETA_INFO *metainfo)
++static int32_t swac_update_session_meta(PPA_SESSMETA_INFO *metainfo)
+ {
+ 	int ret = PPA_SUCCESS;
+ 	unsigned short tlen = 0;
+@@ -743,7 +743,7 @@ hdr_done:
+ 	return ret;
+ }
+ 
+-int32_t swac_add_routing_entry(PPA_ROUTING_INFO *route) 
++static int32_t swac_add_routing_entry(PPA_ROUTING_INFO *route) 
+ {
+ 
+ 	struct uc_session_node *p_item = (struct uc_session_node *)route->p_item;
+@@ -840,7 +840,7 @@ static void del_swah(struct uc_session_n
+ 	ppa_debug(DBG_ENABLE_MASK_DEBUG_PRINT,"%s %d del swah\n", __FUNCTION__, __LINE__);
+ }
+ 
+-void swac_del_routing_entry(PPA_ROUTING_INFO *route)
++static void swac_del_routing_entry(PPA_ROUTING_INFO *route)
+ {
+ 	struct uc_session_node *p_item = (struct uc_session_node *)route->p_item;
+ 
+@@ -1735,7 +1735,7 @@ static int swa_get_session_from_skb(PPA_
+ 	return ppa_find_session_from_skb(skb, pf, pp_item);
+ }
+ 
+-int32_t ppa_do_sw_acceleration(PPA_SKBUF *skb)
++static int32_t ppa_do_sw_acceleration(PPA_SKBUF *skb)
+ {
+ 	struct flag_header *flg_hdr = NULL, flghdr = {0};
+ 	unsigned int ppa_processed=0;			 
+@@ -1892,13 +1892,13 @@ normal_path:
+ 	return PPA_FAILURE;
+ }
+ 
+-int32_t sw_fastpath_enable(uint32_t f_enable, uint32_t flags)
++static int32_t sw_fastpath_enable(uint32_t f_enable, uint32_t flags)
+ {
+ 	g_sw_fastpath_enabled=f_enable;
+ 	return PPA_SUCCESS;
+ }
+ 		
+-int32_t get_sw_fastpath_status(uint32_t *f_enable, uint32_t flags)
++static int32_t get_sw_fastpath_status(uint32_t *f_enable, uint32_t flags)
+ {
+ 	if( f_enable )
+ 		*f_enable = g_sw_fastpath_enabled;
+@@ -1906,13 +1906,13 @@ int32_t get_sw_fastpath_status(uint32_t
+ }
+ 
+ #if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
+-int32_t tcp_litepath_enable(uint32_t f_enable, uint32_t flags)
++static int32_t tcp_litepath_enable(uint32_t f_enable, uint32_t flags)
+ {
+ 	g_tcp_litepath_enabled=f_enable;
+ 	return PPA_SUCCESS;
+ }
+ 		
+-int32_t get_tcp_litepath_status(uint32_t *f_enable, uint32_t flags)
++static int32_t get_tcp_litepath_status(uint32_t *f_enable, uint32_t flags)
+ {
+ 	if( f_enable )
+ 		*f_enable = g_tcp_litepath_enabled;
+@@ -1921,13 +1921,13 @@ int32_t get_tcp_litepath_status(uint32_t
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_PPA_UDP_LITEPATH)
+-int32_t udp_litepath_enable(uint32_t f_enable, uint32_t flags)
++static int32_t udp_litepath_enable(uint32_t f_enable, uint32_t flags)
+ {
+ 	g_udp_litepath_enabled=f_enable;
+ 	return PPA_SUCCESS;
+ }
+ 		
+-int32_t get_udp_litepath_status(uint32_t *f_enable, uint32_t flags)
++static int32_t get_udp_litepath_status(uint32_t *f_enable, uint32_t flags)
+ {
+ 	if( f_enable )
+ 		*f_enable = g_udp_litepath_enabled;
+@@ -1935,7 +1935,7 @@ int32_t get_udp_litepath_status(uint32_t
+ }
+ #endif
+ 
+-int32_t sw_fastpath_send(PPA_SKBUF *skb) 
++static int32_t sw_fastpath_send(PPA_SKBUF *skb) 
+ {
+ 	if (g_sw_fastpath_enabled) {
+ 		return ppa_do_sw_acceleration(skb);
+@@ -2120,7 +2120,7 @@ skip_accel:
+ }
+ 
+ #if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
+-int32_t sw_litepath_tcp_send_skb(PPA_SKBUF *skb)
++static int32_t sw_litepath_tcp_send_skb(PPA_SKBUF *skb)
+ {
+ 	int32_t offset = 0;
+ 	unsigned char pf = 0;
+@@ -2167,7 +2167,7 @@ skip_accel:
+ 	return PPA_FAILURE;
+ }
+ 				 
+-int32_t sw_litepath_tcp_send(PPA_SKBUF *skb) 
++static int32_t sw_litepath_tcp_send(PPA_SKBUF *skb) 
+ {
+ 	/*In LGM we need to first check whether Litepath HW offload is possible*/
+ #if IS_ENABLED(CONFIG_X86_INTEL_LGM) || IS_ENABLED(CONFIG_SOC_LGM)
+@@ -2182,7 +2182,7 @@ int32_t sw_litepath_tcp_send(PPA_SKBUF *
+ #endif /* CONFIG_PPA_TCP_LITEPATH */
+ 
+ #if IS_ENABLED(CONFIG_PPA_UDP_LITEPATH)
+-int32_t sw_litepath_udp_send_skb(PPA_SKBUF *skb)
++static int32_t sw_litepath_udp_send_skb(PPA_SKBUF *skb)
+ {
+ 	uint8_t ip_ver;
+ 	int32_t ret = PPA_FAILURE;
+@@ -2232,7 +2232,7 @@ int32_t sw_litepath_udp_send_skb(PPA_SKB
+ 	return ret;
+ }
+ 
+-int32_t sw_litepath_udp_send(PPA_SKBUF *skb)
++static int32_t sw_litepath_udp_send(PPA_SKBUF *skb)
+ {
+ 	/*In LGM we need to first check whether Litepath HW offload is possible*/
+ 	if (g_udp_litepath_enabled)
+--- a/src/ppa_api/ppa_api_sw_accel.h
++++ b/src/ppa_api/ppa_api_sw_accel.h
+@@ -92,4 +92,6 @@ extern int32_t (*ppa_udp_litepath_enable
+ extern int32_t (*ppa_get_udp_litepath_status_hook)(uint32_t *, uint32_t);
+ extern int32_t (*ppa_sw_litepath_udp_send_hook)(PPA_SKBUF *);
+ #endif
++int ppa_sw_init(void);
++void ppa_sw_exit(void);
+ #endif  /* __PPA_API_SW_ACCEL_H__20130913*/
+--- a/src/ppa_api/ppa_api_tools.h
++++ b/src/ppa_api/ppa_api_tools.h
+@@ -109,6 +109,7 @@ extern int32_t ppa_register_for_qos_clas
+ extern RT FNAME(T1 P1) ;
+ #else
+ #define WRPFN_1(RT, FNAME, T1, P1, IDX)					 \
++RT FNAME(T1 P1);							\
+ RT FNAME(T1 P1)									 \
+ {													 \
+ RT ret = PPA_FAILURE;							 \
+@@ -135,6 +136,7 @@ EXPORT_SYMBOL(FNAME);
+ extern RT FNAME(T1 P1, T2 P2);
+ #else
+ #define WRPFN_2(RT, FNAME, T1, P1, T2, P2, IDX)			 \
++RT FNAME(T1 P1, T2 P2);							\
+ RT FNAME(T1 P1, T2 P2)								\
+ {													 \
+ RT ret = PPA_FAILURE;							 \
+@@ -161,6 +163,7 @@ EXPORT_SYMBOL(FNAME);
+ extern RT FNAME(T1 P1, T2 P2, T3 P3);
+ #else
+ #define WRPFN_3(RT, FNAME, T1, P1, T2, P2, T3, P3, IDX)	 \
++RT FNAME(T1 P1, T2 P2, T3 P3);							\
+ RT FNAME(T1 P1, T2 P2, T3 P3)						 \
+ {													 \
+ RT ret = PPA_FAILURE;							 \
+@@ -187,6 +190,7 @@ EXPORT_SYMBOL(FNAME);
+ extern RT FNAME(T1 P1, T2 P2, T3 P3, T4 P4);
+ #else
+ #define WRPFN_4(RT, FNAME, T1, P1, T2, P2, T3, P3, T4, P4, IDX)		 \
++RT FNAME(T1 P1, T2 P2, T3 P3, T4 P4);							\
+ RT FNAME(T1 P1, T2 P2, T3 P3, T4 P4)							\
+ {																 \
+ RT ret = PPA_FAILURE;										 \
+@@ -211,6 +215,7 @@ EXPORT_SYMBOL(FNAME);
+ extern RT FNAME(T1 P1, T2 P2, T3 P3, T4 P4, T5 P5);
+ #else
+ #define WRPFN_5(RT, FNAME, T1, P1, T2, P2, T3, P3, T4, P4, T5, P5, IDX)		 \
++RT FNAME(T1 P1, T2 P2, T3 P3, T4 P4, T5 P5);							\
+ RT FNAME(T1 P1, T2 P2, T3 P3, T4 P4, T5 P5)							 \
+ {																		 \
+ RT ret = PPA_FAILURE;												 \
+--- a/src/ppa_api/ppa_drv.c
++++ b/src/ppa_api/ppa_drv.c
+@@ -211,7 +211,7 @@ static void ppa_unregister_char_device(v
+ 	}
+ }
+ 
+-int __init ppa_drv_init(void)
++static int __init ppa_drv_init(void)
+ {
+ 	int ret;
+ 	if ( ppa_api_netif_manager_create() != PPA_SUCCESS )
+@@ -239,7 +239,7 @@ PPA_API_NETIF_MANAGER_CREATE_FAIL:
+ 	return -1;
+ }
+ 
+-void __exit ppa_drv_exit(void)
++static void __exit ppa_drv_exit(void)
+ {
+ 	ppa_api_netif_manager_destroy();
+ 	ppa_unregister_char_device();
+--- a/src/ppa_api/ppa_stack_al.c
++++ b/src/ppa_api/ppa_stack_al.c
+@@ -225,7 +225,7 @@ PPA_IPADDR ppa_get_ipv6_daddr(PPA_BUF *p
+ 	return *(PPA_IPADDR *) &ip6hdr->daddr;
+ }
+ 
+-uint8_t ppa_get_ipv6_hoplimit(PPA_BUF *ppa_buf)
++static uint8_t ppa_get_ipv6_hoplimit(PPA_BUF *ppa_buf)
+ {
+ 	struct ipv6hdr *ip6hdr = ipv6_hdr(ppa_buf);
+ 	return ip6hdr->hop_limit;
+@@ -273,7 +273,7 @@ PPA_IPADDR ppa_get_ip_daddr(PPA_BUF *ppa
+ 	return *(PPA_IPADDR *) &hdr->daddr;
+ }
+ 
+-uint8_t ppa_get_ip_ttl(PPA_BUF *ppa_buf)
++static uint8_t ppa_get_ip_ttl(PPA_BUF *ppa_buf)
+ {
+ 	struct iphdr *hdr = ip_hdr(ppa_buf);
+ 	return hdr->ttl;
+@@ -1557,7 +1557,7 @@ int32_t ppa_lock_init(PPA_LOCK *p_lock)
+ 	return PPA_SUCCESS;
+ }
+ 
+-void ppa_trace_lock_get(PPA_LOCK *p_lock)
++static void ppa_trace_lock_get(PPA_LOCK *p_lock)
+ {
+ 	ASSERT(p_lock->cnt == 0,"Lock already taken!!!, lock cnt: %d\n", p_lock->cnt);
+ 	if(p_lock->cnt != 0){
+@@ -1566,7 +1566,7 @@ void ppa_trace_lock_get(PPA_LOCK *p_lock
+ 	p_lock->cnt += 1;
+ }
+ 
+-void ppa_trace_lock_release(PPA_LOCK *p_lock)
++static void ppa_trace_lock_release(PPA_LOCK *p_lock)
+ {
+ 	ASSERT(p_lock->cnt == 1, "Lock already released!!!, lock cnt: %d\n", p_lock->cnt);
+ 	if(p_lock->cnt != 1){
+@@ -2396,13 +2396,13 @@ uint64_t ppa_nfct_counter(PPA_SESSION *c
+ 	return count;
+ }
+ 
+-int __init ppa_api_stack_init(void)
++static int __init ppa_api_stack_init(void)
+ {
+ 	pr_debug("PPA Stack Adaptation layer Loaded...\n");
+ 	return 0;
+ }
+ 
+-void __exit ppa_api_stack_exit(void)
++static void __exit ppa_api_stack_exit(void)
+ {
+ 	pr_debug("PPA Stack Adaptation layer unloaded...\n");
+ }
+--- a/src/ppa_api/ppa_stack_tnl_al.c
++++ b/src/ppa_api/ppa_stack_tnl_al.c
+@@ -1344,7 +1344,7 @@ EXPORT_SYMBOL(ppa_get_dmac_from_dst_entr
+ /* 6RD tunnel routines */
+ #if IS_ENABLED(CONFIG_IPV6_SIT)
+ 
+-int ppa_get_6rd_dmac(struct net_device *dev, struct sk_buff *skb, uint8_t *mac,
++static int ppa_get_6rd_dmac(struct net_device *dev, struct sk_buff *skb, uint8_t *mac,
+ 		     uint32_t daddr)
+ {
+ 	struct ip_tunnel *tunnel;
+@@ -1656,7 +1656,7 @@ tx_err_link_failure:
+ 	return NULL;
+ }
+ 
+-int ppa_get_ip4ip6_dmac(struct net_device *dev, struct sk_buff *skb,
++static int ppa_get_ip4ip6_dmac(struct net_device *dev, struct sk_buff *skb,
+ 			uint8_t *mac)
+ {
+ 	struct ip6_tnl *t = netdev_priv(dev);

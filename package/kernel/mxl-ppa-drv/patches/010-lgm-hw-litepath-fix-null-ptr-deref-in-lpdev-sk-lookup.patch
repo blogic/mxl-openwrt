@@ -1,0 +1,26 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] lgm_hw_litepath: fix null ptr deref in lpdev_sk_lookup()
+
+The patch 0001-lgm_hw_litepath-fix-null-ptr-deref-in-lpdev_sk_look.patch
+of the ppa-drv package of the MaxLinear UPDK 9.2.12 feed (feed_ppa
+abed2bc30f0d), with the same change. The feed carries it beside the
+ppa_drv 4.2.3.121.7 sources.
+
+The transmit interface of a session can be unresolved, for example for a
+locally terminated socket, and dev_net() needs a valid net device.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/src/platform/lgm/lgm_hw_litepath.c
++++ b/src/platform/lgm/lgm_hw_litepath.c
+@@ -322,6 +322,10 @@ struct sock *lpdev_sk_lookup(struct uc_s
+ 	struct in6_addr *src_ip6, *dst_ip6;
+ #endif
+ 
++	/* tx_if may be unresolved (e.g. locally terminated socket), dev_net() needs a valid netdev */
++	if (!p_item->tx_if)
++		return NULL;
++
+ 	src_port = be16_to_cpu(p_item->pkt.src_port);
+ 	dst_port = be16_to_cpu(p_item->pkt.dst_port);
+ 	rcu_read_lock();

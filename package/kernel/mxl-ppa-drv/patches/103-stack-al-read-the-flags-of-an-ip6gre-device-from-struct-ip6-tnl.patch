@@ -1,0 +1,39 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ppa: stack_al: read the flags of an ip6gre device from struct ip6_tnl
+
+ppa_is_gre_netif() and ppa_is_gre_netif_type() test the sequence
+number flag of a GRE device, because the accelerator does not support
+GRE sequence numbers. For an ip6gre or ip6gretap device both functions
+cast the private data of the device to struct ip_tunnel and read
+parms.o_flags there. The private data of these devices is a struct
+ip6_tnl. Its o_flags member has another offset, so the test read
+unrelated memory of the device.
+
+Read the flags from struct ip6_tnl for the IPv6 GRE devices. The
+other GRE functions of this file (ppa_get_gre_hdrlen(),
+ppa_form_gre_hdr()) already use struct ip6_tnl for them.
+
+Vendor issue K60.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/src/ppa_api/ppa_stack_tnl_al.c
++++ b/src/ppa_api/ppa_stack_tnl_al.c
+@@ -639,7 +639,7 @@ uint32_t ppa_is_gre_netif(struct net_dev
+ 			(ppa_is_ipv6_gretap_fn && ppa_is_ipv6_gretap_fn(dev)) ) {
+ 
+ 		/* IPv6 GRE/ GRE tap */
+-		t_flags = ((struct ip_tunnel*)netdev_priv(dev))->parms.o_flags;
++		t_flags = ((struct ip6_tnl*)netdev_priv(dev))->parms.o_flags;
+ 	}
+ 
+ 	/* GRE with sequence number is not supported */
+@@ -925,7 +925,7 @@ uint32_t ppa_is_gre_netif_type(struct ne
+ 		/* IPv6 GRE/ GRE tap */
+ 		*isIPv4Gre = 0;
+ 		*isGreTap = (dev->type == ARPHRD_IP6GRE)?0:1;
+-		t_flags = ((struct ip_tunnel*)netdev_priv(dev))->parms.o_flags;
++		t_flags = ((struct ip6_tnl*)netdev_priv(dev))->parms.o_flags;
+ 	}
+ 
+ 	ppa_debug(DBG_ENABLE_MASK_DEBUG_PRINT,"%s netdev=%s is_IPv4Gre=%d is_GreTap=%d", __FUNCTION__, dev->name, *isIPv4Gre, *isGreTap);

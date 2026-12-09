@@ -1,0 +1,98 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ppa: lgm hal: build the TurboDOX test without the VPN adapter
+
+add_routing_entry() sets the TurboDOX flags of a TCP session only if
+the session does not leave through the VPN adapter. It compares the
+egress port with g_vpna_conn.gpid. This test is outside the VPN guard,
+but g_vpna_conn exists only with CONFIG_INTEL_VPN or CONFIG_MXL_VPN, so
+the file does not compile without them:
+
+  error: 'g_vpna_conn' undeclared (first use in this function)
+
+With the VPN driver the code is unchanged: g_vpna_conn.gpid is the GPID
+of the VPN adapter, and a session to that port gets no TurboDOX flag.
+
+Without the VPN driver there is no VPN adapter port. The only code
+that sets the VPN adapter as egress port,
+set_vpn_inbound_session_params() and set_vpn_outbound_session_params(),
+is not built. No session can leave through the adapter, so the test is
+always true. Put the comparison under the VPN guard that the rest of
+the function uses.
+
+ppa_drv 4.2.3.121.7 adds three more uses of g_vpna_conn to
+add_routing_entry(), all for IPsec sessions: the check of the input
+device of an outbound IPsec session, the VPN adapter as ingress port of
+a local out ESP session, and the VPN adapter as transmit device of a
+CPU bound inbound IPsec session. All three need a local IPsec end
+point: a session that the CPU sends or receives as ESP. Without the VPN
+driver no IPsec end point offloads to the VPN adapter, and this kernel
+has no XFRM at all. Put the three under the same guard. Without the VPN
+driver a local out ESP session takes the litepath branch, as with
+4.2.3.85.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/src/platform/lgm/lgm_pp_hal.c
++++ b/src/platform/lgm/lgm_pp_hal.c
+@@ -6199,13 +6199,15 @@ static int32_t add_routing_entry(PPA_ROU
+ 
+ 	ppa_memset(&rt_entry, 0, sizeof(struct pp_sess_create_args));
+ 
++#if IS_ENABLED(CONFIG_INTEL_VPN) || IS_ENABLED(CONFIG_MXL_VPN)
+ 	if ((p_item->flag2 & SESSION_FLAG2_CPU_OUT) &&
+ 	    (p_item->flag2 & SESSION_FLAG2_VALID_IPSEC_OUTBOUND)) {
+ 		if (desc->rx && (desc->rx->ifindex != g_vpna_conn.dev->ifindex)) {
+ 			dbg("Invalid outbound session!!!\n");
+ 			return PPA_FAILURE;
+ 		}
+-	} 
++	}
++#endif
+ 	nsess_add++;
+ 
+ 	rt_entry.in_port = p_item->ig_gpid;
+@@ -6217,10 +6219,13 @@ static int32_t add_routing_entry(PPA_ROU
+ 		/* Local out session */
+ 		/*TBD: ingress port needs to be set as the litepath device gpid when the litepath HW acceleration is enabled*/
+ #if IS_ENABLED(LITEPATH_HW_OFFLOAD)
++#if IS_ENABLED(CONFIG_INTEL_VPN) || IS_ENABLED(CONFIG_MXL_VPN)
+ 			if (p_item->flags & SESSION_TUNNEL_ESP) {
+ 				rt_entry.in_port = g_vpna_conn.gpid;
+ 				dbg("esp: rt_entry.in_port %d\n", rt_entry.in_port);
+-			} else { 
++			} else
++#endif
++			{
+ 				if (lpdev_validate_socket(p_item, desc)) {
+ 					p_item->flags |= SESSION_NOT_ACCELABLE;
+ 					return PPA_FAILURE;
+@@ -6244,6 +6249,7 @@ static int32_t add_routing_entry(PPA_ROU
+ 	}
+ 	ppa_memset(dp_port, 0, sizeof(PPA_SUBIF));
+ 
++#if IS_ENABLED(CONFIG_INTEL_VPN) || IS_ENABLED(CONFIG_MXL_VPN)
+ 	/* NO tx_if: CPU-in pkt and IPsec inbound case: */
+ 	if (!p_item->tx_if &&
+ 	   (p_item->flag2 & SESSION_FLAG2_CPU_IN) &&
+@@ -6251,6 +6257,7 @@ static int32_t add_routing_entry(PPA_ROU
+ 		p_item->tx_if = g_vpna_conn.dev;
+ 		dbg("CPU-in esp packet \n");
+ 	}
++#endif
+ 
+ 	if (p_item->tx_if) {
+ 	/* get the physical tx netdevice*/
+@@ -6621,8 +6628,11 @@ non_lro_ppv4_session:
+ 	ppa_free(dp_port);
+ 
+ 	if (ppa_tdox_enable_get()                      && /* tdox enabled */
+-	    (p_item->flags & SESSION_IS_TCP)           && /* TCP only */
+-	    (rt_entry.eg_port != g_vpna_conn.gpid)) {    /* not VPN */
++	    (p_item->flags & SESSION_IS_TCP)              /* TCP only */
++#if IS_ENABLED(CONFIG_INTEL_VPN) || IS_ENABLED(CONFIG_MXL_VPN)
++	    && (rt_entry.eg_port != g_vpna_conn.gpid)     /* not VPN */
++#endif
++	   ) {
+ 		/* ack prioritization allowed when high prio q is set */
+ 		if (rt_entry.dst_q_high != -1)
+ 			set_bit(PP_SESS_FLAG_TDOX_PRIO_BIT, &rt_entry.flags);
