@@ -1,0 +1,35 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: phy: report the netdev of a LED only when it is
+ registered
+
+phy_led_hw_control_get_device() returns the netdev that the PHY is
+attached to. A DSA user port attaches its PHY before it registers the
+netdev, and the device has no name until then. If user space sets the
+netdev trigger on a PHY LED in that window, netdev_trig_activate()
+passes the NULL name to strlen():
+
+  BUG: kernel NULL pointer dereference, address: 0000000000000000
+  RIP: 0010:strlen+0x0/0x30
+   netdev_trig_activate+0x165/0x220
+   led_trigger_set+0x1f0/0x2f0
+   led_trigger_write+0xff/0x160
+
+Return the device only when the netdev is registered.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/phy/phy_device.c
++++ b/drivers/net/phy/phy_device.c
+@@ -3294,9 +3294,10 @@ phy_led_hw_control_get_device(struct led
+ {
+ 	struct phy_led *phyled = to_phy_led(led_cdev);
+ 	struct phy_device *phydev = phyled->phydev;
++	struct net_device *dev = phydev->attached_dev;
+ 
+-	if (phydev->attached_dev)
+-		return &phydev->attached_dev->dev;
++	if (dev && dev->reg_state == NETREG_REGISTERED)
++		return &dev->dev;
+ 	return NULL;
+ }
+ 
