@@ -1,0 +1,1200 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] dmaengine: lgm: add the MaxLinear datapath channel features and CPU owned rings
+
+Forward port of the vendor UPDK 9.1.100 additions onto the upstream
+driver: the ldma,channels child node, chan,hdr-mode, mxl,dma-rs-pool,
+the polling counters, the descriptor count semantics of prep_slave_sg
+for hardware descriptors and debugfs. dma-channels becomes optional.
+The MaxLinear CQM driver needs these features.
+
+The packet DMA controllers of the Lightning Mountain SoC family have two
+modes of operation. With the queue manager (CQM) in use, the descriptors
+are in the memory of the queue manager, which requests each descriptor
+fetch and applies flow control to each channel. Without the queue
+manager, a client keeps the descriptor rings in system memory and the
+DMA polls them. The boot loader uses the controllers in the second mode.
+
+Add the property mxl,dma-cpu-desc to the binding, which selects the
+second mode for a controller. The instance data of the packet DMA
+controllers enable the descriptor path through the SRAM of the queue
+manager, the descriptor fetch on demand, the fetch acknowledge and the
+channel flow control. All four need the queue manager, so leave them
+off for a controller that has the property.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/Documentation/devicetree/bindings/dma/intel,ldma.yaml
++++ b/Documentation/devicetree/bindings/dma/intel,ldma.yaml
+@@ -80,6 +80,14 @@ properties:
+       if it is disabled, the DMA RX will still support programmable fixed burst size of 2,4,8,16.
+       It only applies to RX DMA and memcopy DMA.
+ 
++  mxl,dma-cpu-desc:
++    type: boolean
++    description:
++      The CPU owns the descriptor rings of all channels. The rings are in
++      system memory and the DMA polls them. Without this property the
++      descriptors are in the memory of the queue manager, which tells the
++      DMA when to fetch a descriptor and controls the flow of each channel.
++
+ required:
+   - compatible
+   - reg
+--- a/drivers/dma/lgm/lgm-dma.c
++++ b/drivers/dma/lgm/lgm-dma.c
+@@ -2,6 +2,7 @@
+ /*
+  * Lightning Mountain centralized DMA controller driver
+  *
++ * Copyright (c) 2020 - 2022 MaxLinear, Inc.
+  * Copyright (c) 2016 - 2020 Intel Corporation.
+  */
+ 
+@@ -14,9 +15,11 @@
+ #include <linux/init.h>
+ #include <linux/interrupt.h>
+ #include <linux/iopoll.h>
++#include <linux/kmemleak.h>
+ #include <linux/of_dma.h>
+ #include <linux/of_irq.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+ 
+ #include "../dmaengine.h"
+@@ -24,6 +27,7 @@
+ 
+ #define DRIVER_NAME			"lgm-dma"
+ 
++#define DMA_CLC				0x0000
+ #define DMA_ID				0x0008
+ #define DMA_ID_REV			GENMASK(7, 0)
+ #define DMA_ID_PNR			GENMASK(19, 16)
+@@ -32,6 +36,7 @@
+ #define DMA_ID_AW_36B			BIT(28)
+ #define DMA_VER32			0x32
+ #define DMA_VER31			0x31
++#define DMA_VER30			0x30
+ #define DMA_VER22			0x0A
+ 
+ #define DMA_CTRL			0x0010
+@@ -53,6 +58,7 @@
+ 
+ #define DMA_CS				0x0018
+ #define DMA_CS_MASK			GENMASK(5, 0)
++#define DMA_CS_FIFO_IDX			GENMASK(18, 16)
+ 
+ #define DMA_CCTRL			0x001C
+ #define DMA_CCTRL_ON			BIT(0)
+@@ -78,6 +84,14 @@
+ #define DMA_CI_RDERR			BIT(5)
+ #define DMA_CI_ALL							\
+ 	(DMA_CI_EOP | DMA_CI_DUR | DMA_CI_DESCPT | DMA_CI_CHOFF | DMA_CI_RDERR)
++/*
++ * In V31, current read/use are descriptor index number
++ * To get the descriptor base address
++ * CDBA + cur_rd/cur_use * 16
++ */
++#define DMA_CDPTNR			0x0034
++#define DMA_CUR_RD_DESC			GENMASK(12, 0)
++#define DMA_CUR_USE_DESC		GENMASK(28, 16)
+ 
+ #define DMA_PS				0x0040
+ #define DMA_PCTRL			0x0044
+@@ -94,15 +108,21 @@
+ #define DMA_PCTRL_TXBL32		BIT(15)
+ #define DMA_PCTRL_MEM_FLUSH		BIT(16)
+ 
++#define DMA_CPDCNT			0x0080
++
+ #define DMA_IRNEN1			0x00E8
+ #define DMA_IRNCR1			0x00EC
++#define DMA_IRNICR1			0x00F0
+ #define DMA_IRNEN			0x00F4
+ #define DMA_IRNCR			0x00F8
++#define DMA_IRNICR			0x00FC
++
+ #define DMA_C_DP_TICK			0x100
+ #define DMA_C_DP_TICK_TIKNARB		GENMASK(15, 0)
+ #define DMA_C_DP_TICK_TIKARB		GENMASK(31, 16)
+ 
+ #define DMA_C_HDRM			0x110
++
+ /*
+  * If header mode is set in DMA descriptor,
+  *   If bit 30 is disabled, HDR_LEN must be configured according to channel
+@@ -121,6 +141,8 @@
+ #define DMA_ORRC			0x190
+ #define DMA_ORRC_ORRCNT			GENMASK(8, 4)
+ #define DMA_ORRC_EN			BIT(31)
++#define DMA_LOG_CH			0x194
++#define DMA_LOG_CH_NR			GENMASK(5, 0)
+ 
+ #define DMA_C_ENDIAN			0x200
+ #define DMA_C_END_DATAENDI		GENMASK(1, 0)
+@@ -128,6 +150,24 @@
+ #define DMA_C_END_DESENDI		GENMASK(9, 8)
+ #define DMA_C_END_DES_EN		BIT(16)
+ 
++/*
++ * The source pool from DMA descriptor (0~15)
++ * Each pool can be configured byte offset(0~15)
++ * These configuration has to be done by CQEM upper layer applications
++ */
++#define DMA_OFS_ENC_TAB0		0x210
++#define DMA_OFS_ENC_TAB1		0x220
++
++/*
++ * It has to configure FIFO index(0~7) in HDMA_CS register to
++ * read the current DMA descriptor FIFO content.
++ * It is useful for DMA hangup/stuck situtions
++ */
++#define DMA_C_DFIFO_DW0	0x230
++#define DMA_C_DFIFO_DW1	0x240
++#define DMA_C_DFIFO_DW2	0x250
++#define DMA_C_DFIFO_DW3	0x260
++
+ /* DMA controller capability */
+ #define DMA_ADDR_36BIT			BIT(0)
+ #define DMA_DATA_128BIT			BIT(1)
+@@ -148,10 +188,15 @@
+ #define DMA_DFT_BURST			DMA_BURSTL_16DW
+ #define DMA_MAX_DESC_NUM		(SZ_8K - 1)
+ #define DMA_CHAN_BOFF_MAX		(SZ_256 - 1)
++#define DMA_MAX_RES_POOL		16
++#define DMA_MAX_RES_BOFS		9
+ #define DMA_DFT_ENDIAN			0
+ 
+ #define DMA_DFT_DESC_TCNT		50
+ #define DMA_HDR_LEN_MAX			(SZ_16K - 1)
++#define DMA_DESC_SIZE			16
++#define DMA_DESC_MASK_64		0x7
++#define DMA_DESC_MASK_128		0xf
+ 
+ /* DMA flags */
+ #define DMA_TX_CH			BIT(0)
+@@ -176,6 +221,7 @@
+ #define HIGH_4_BITS			GENMASK(3, 0)
+ #define DMA_DFT_DESC_NUM		1
+ #define DMA_PKT_DROP_DIS		0
++#define DMA_MAX_CMD_FIFO		8
+ 
+ enum ldma_chan_on_off {
+ 	DMA_CH_OFF = 0,
+@@ -205,6 +251,8 @@ struct ldma_chan {
+ 	u32			hdrm_len;
+ 	bool			hdrm_csum;
+ 	u32			boff_len;
++	u32			nonarb_cnt;
++	u32			arb_cnt;
+ 	u32			data_endian;
+ 	u32			desc_endian;
+ 	bool			pden;
+@@ -244,6 +292,7 @@ struct ldma_inst_data {
+ struct ldma_dev {
+ 	struct device		*dev;
+ 	void __iomem		*base;
++	u32			desc_sz;
+ 	struct reset_control	*rst;
+ 	struct clk		*core_clk;
+ 	struct dma_device	dma_dev;
+@@ -259,6 +308,10 @@ struct ldma_dev {
+ 	u32			pollcnt;
+ 	const struct ldma_inst_data *inst;
+ 	struct workqueue_struct	*wq;
++	u32			rs_pid[DMA_MAX_RES_POOL];
++	u32			rs_ofs[DMA_MAX_RES_POOL];
++	u32			burst_mask;
++	struct dentry		*debugfs;
+ };
+ 
+ struct dw2_desc {
+@@ -275,6 +328,73 @@ struct dw2_desc_sw {
+ 	struct dw2_desc		*desc_hw;
+ };
+ 
++#ifdef __BIG_ENDIAN
++#ifdef CONFIG_XBAR_LE
++struct dma_desc {
++	u32		dw0;
++	u32		dw1;
++	u32		laddr;/* dw2 */
++	union {
++		struct {
++			u32 own		:1;
++			u32 c		:1;
++			u32 sop		:1;
++			u32 eop		:1;
++			u32 dic		:1;
++			u32 hddr	:4;
++			u32 res0	:9;
++			u32 data_len	:14;
++		} __packed field;
++		u32	all;
++	} __packed status; /*dw3 */
++} __packed __aligned(16);
++
++#else /* Normal big endian */
++struct dma_desc {
++	u32		dw1;
++	u32		dw0;
++	union {
++		struct {
++			u32 own		:1;
++			u32 c		:1;
++			u32 sop		:1;
++			u32 eop		:1;
++			u32 dic		:1;
++			u32 hddr	:4;
++			u32 res0	:9;
++			u32 data_len	:14;
++		} __packed field;
++		u32	all;
++	} __packedstatus; /*dw3 */
++	u32 laddr;/* dw2 */
++} __packed __aligned(16);
++
++#endif /* CONFIG_XBAR_LE */
++
++#else
++struct dma_desc {
++	u32		dw0;
++	u32		dw1;
++	u32		laddr;/* dw2 */
++	union {
++		struct {
++			u32 data_len	:14;
++			u32 res0	:9;
++			u32 haddr	:4;
++			u32 dic		:1;
++			u32 eop		:1;
++			u32 sop		:1;
++			u32 c		:1;
++			u32 own		:1;
++		} __packed field;
++		u32	all;
++	} __packed status; /*dw3 */
++} __packed __aligned(16);
++
++#endif /* __BIG_ENDIAN */
++
++#define DMA_DESC(C, i) ((struct dma_desc *)((C)->desc_base) + (i))
++
+ static inline void
+ ldma_update_bits(struct ldma_dev *d, u32 mask, u32 val, u32 ofs)
+ {
+@@ -420,12 +540,13 @@ static void ldma_dev_orrc_cfg(struct ldm
+ 
+ static void ldma_dev_df_tout_cfg(struct ldma_dev *d, bool enable, int tcnt)
+ {
+-	u32 mask = DMA_CTRL_DESC_TMOUT_CNT_V31;
++	u32 mask = DMA_CTRL_DESC_TMOUT_CNT_V31 | DMA_CTRL_DESC_TMOUT_EN_V31;
+ 	unsigned long flags;
+ 	u32 val;
+ 
+ 	if (enable)
+-		val = DMA_CTRL_DESC_TMOUT_EN_V31 | FIELD_PREP(DMA_CTRL_DESC_TMOUT_CNT_V31, tcnt);
++		val = DMA_CTRL_DESC_TMOUT_EN_V31 |
++		      FIELD_PREP(DMA_CTRL_DESC_TMOUT_CNT_V31, tcnt);
+ 	else
+ 		val = 0;
+ 
+@@ -450,6 +571,32 @@ static void ldma_dev_dburst_wr_cfg(struc
+ 	spin_unlock_irqrestore(&d->dev_lock, flags);
+ }
+ 
++static void ldma_dev_rs_pool_ofs_cfg(struct ldma_dev *d)
++{
++	u32 rs_pid, rs_ofs, reg_ofs;
++	unsigned long flags;
++	int i;
++
++	if (d->inst->type != DMA_TYPE_TX)
++		return;
++
++	for (i = 0; i < DMA_MAX_RES_POOL; i++) {
++		if (d->rs_pid[i] >= 8) {
++			rs_pid = d->rs_pid[i] - 8;
++			reg_ofs = DMA_OFS_ENC_TAB1;
++		} else {
++			rs_pid = d->rs_pid[i];
++			reg_ofs = DMA_OFS_ENC_TAB0;
++		}
++		rs_ofs = d->rs_ofs[i];
++		/* Each resource has 4 bits */
++		rs_pid = rs_pid * 4;
++		spin_lock_irqsave(&d->dev_lock, flags);
++		ldma_update_bits(d, 0xf << rs_pid, rs_ofs << rs_pid, reg_ofs);
++		spin_unlock_irqrestore(&d->dev_lock, flags);
++	}
++}
++
+ static void ldma_dev_vld_fetch_ack_cfg(struct ldma_dev *d, bool enable)
+ {
+ 	unsigned long flags;
+@@ -510,6 +657,9 @@ static int ldma_dev_cfg(struct ldma_dev
+ 		ldma_dev_df_tout_cfg(d, true, DMA_DFT_DESC_TCNT);
+ 	}
+ 
++	if (d->ver >= DMA_VER32)
++		ldma_dev_rs_pool_ofs_cfg(d);
++
+ 	dev_dbg(d->dev, "%s Controller 0x%08x configuration done\n",
+ 		d->inst->name, readl(d->base + DMA_CTRL));
+ 
+@@ -591,6 +741,52 @@ static void ldma_chan_set_class(struct l
+ 			 DMA_CCTRL);
+ }
+ 
++static u32 ldma_chan_get_class(struct ldma_chan *c)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++	unsigned long flags;
++	u32 class_val, reg;
++
++	spin_lock_irqsave(&d->dev_lock, flags);
++	ldma_update_bits(d, DMA_CS_MASK, c->nr, DMA_CS);
++	reg = readl(d->base + DMA_CCTRL);
++	spin_unlock_irqrestore(&d->dev_lock, flags);
++
++	/* Keep the class value unchanged */
++	class_val = FIELD_GET(DMA_CCTRL_CLASS, reg);
++	class_val |= FIELD_GET(DMA_CCTRL_CLASSH, reg) << 3;
++
++	return class_val;
++}
++
++static void hma_chan_get_cur_descp(struct ldma_chan *c, dma_addr_t *rdesc,
++				   dma_addr_t *udesc)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++	u32 rd_desc, use_desc;
++	dma_addr_t desc_phys;
++	unsigned long flags;
++	u32 val;
++
++	spin_lock_irqsave(&d->dev_lock, flags);
++	ldma_update_bits(d, DMA_CS_MASK, c->nr, DMA_CS);
++
++	val = readl(d->base + DMA_CDPTNR);
++	rd_desc = val & DMA_CUR_RD_DESC;
++	use_desc = FIELD_GET(DMA_CUR_USE_DESC, val);
++	/* Lower 32 bits */
++	desc_phys = readl(d->base +  DMA_CDBA);
++
++	/* Higher 4 bits */
++#if (IS_ENABLED(CONFIG_64BIT))
++	val = readl(d->base + DMA_CCTRL);
++	desc_phys |= (unsigned long)FIELD_GET(DMA_CDBA_MSB, val) << 32;
++#endif
++	spin_unlock_irqrestore(&d->dev_lock, flags);
++	*rdesc = desc_phys + rd_desc * d->desc_sz;
++	*udesc = desc_phys + use_desc * d->desc_sz;
++}
++
+ static int ldma_chan_on(struct ldma_chan *c)
+ {
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+@@ -685,6 +881,11 @@ ldma_chan_desc_cfg(struct dma_chan *chan
+ 	if (!ds)
+ 		return NULL;
+ 
++	/* As the pointer "ds" is not directly stored, tell kmemleak to ignore
++	 * it to avoid bad reports.
++	 */
++	kmemleak_not_leak(ds);
++
+ 	tx = &ds->vdesc.tx;
+ 	dma_async_tx_descriptor_init(tx, chan);
+ 
+@@ -718,6 +919,34 @@ static int ldma_chan_reset(struct ldma_c
+ 	return 0;
+ }
+ 
++static void ldma_chan_polling_cfg(struct ldma_chan *c, u32 nonarb_cnt,
++				  u32 arb_cnt)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++	u32 val;
++
++	if (d->ver <= DMA_VER22)
++		return;
++
++	if (arb_cnt > nonarb_cnt)
++		return;
++
++	ldma_update_bits(d, DMA_CS_MASK, c->nr, DMA_CS);
++	if (!nonarb_cnt || !arb_cnt) {
++		writel(0, d->base + DMA_C_DP_TICK);
++		/* Ensure counter ready, then enable it */
++		wmb();
++		ldma_update_bits(d, DMA_CCTRL_CH_POLL_EN, 0, DMA_CCTRL);
++	} else {
++		val = FIELD_PREP(DMA_C_DP_TICK_TIKNARB, nonarb_cnt) |
++		      FIELD_PREP(DMA_C_DP_TICK_TIKARB, arb_cnt);
++		writel(val, d->base + DMA_C_DP_TICK);
++		/* Ensure counter ready, then enable it */
++		wmb();
++		ldma_update_bits(d, 0, DMA_CCTRL_CH_POLL_EN, DMA_CCTRL);
++	}
++}
++
+ static void ldma_chan_byte_offset_cfg(struct ldma_chan *c, u32 boff_len)
+ {
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+@@ -781,7 +1010,8 @@ static void ldma_chan_hdr_mode_cfg(struc
+ 		val = hdr_len;
+ 
+ 	ldma_update_bits(d, DMA_CS_MASK, c->nr, DMA_CS);
+-	ldma_update_bits(d, mask, val, DMA_C_HDRM);
++	if (val)
++		writel(val, d->base + DMA_C_HDRM);
+ }
+ 
+ static void ldma_chan_rxwr_np_cfg(struct ldma_chan *c, bool enable)
+@@ -875,6 +1105,7 @@ static int ldma_chan_cfg(struct ldma_cha
+ 
+ 	spin_lock_irqsave(&d->dev_lock, flags);
+ 	ldma_chan_set_class(c, c->nr);
++	ldma_chan_polling_cfg(c, c->nonarb_cnt, c->arb_cnt);
+ 	ldma_chan_byte_offset_cfg(c, c->boff_len);
+ 	ldma_chan_data_endian_cfg(c, c->data_endian_en, c->data_endian);
+ 	ldma_chan_desc_endian_cfg(c, c->desc_endian_en, c->desc_endian);
+@@ -914,11 +1145,598 @@ static void ldma_dev_init(struct ldma_de
+ 	}
+ }
+ 
++#ifdef CONFIG_DEBUG_FS
++static void *ldma_chan_seq_start(struct seq_file *s, loff_t *pos)
++{
++	struct ldma_dev *d = s->private;
++	struct ldma_chan *c;
++
++	if (*pos >= d->chan_nrs)
++		return NULL;
++
++	c = &d->chans[*pos];
++
++	return c;
++}
++
++static void *ldma_chan_seq_next(struct seq_file *s, void *v, loff_t *pos)
++{
++	struct ldma_dev *d = s->private;
++	struct ldma_chan *c;
++
++	if (++*pos >= d->chan_nrs)
++		return NULL;
++
++	c = &d->chans[*pos];
++
++	return c;
++}
++
++static void ldma_chan_seq_stop(struct seq_file *s, void *v)
++{
++}
++
++static int ldma_chan_reg_seq_show(struct seq_file *s, void *v)
++{
++	struct ldma_chan *c = (struct ldma_chan *)v;
++	struct ldma_dev *d;
++
++	if (unlikely(!c))
++		return -ENODEV;
++
++	d = to_ldma_dev(c->vchan.chan.device);
++
++	if (!(c->flags & CHAN_IN_USE))
++		return 0;
++
++	seq_printf(s, "----------%s chan %d---------------\n",
++		   d->inst->name, c->nr);
++	pm_runtime_get_sync(d->dev);
++	/* XXX, Lock */
++	ldma_update_bits(d, DMA_CS_MASK, c->nr, DMA_CS);
++	seq_printf(s, "DMA_CCTRL=  %08x\n", readl(d->base + DMA_CCTRL));
++	seq_printf(s, "DMA_CDBA=   %08x\n", readl(d->base + DMA_CDBA));
++
++	seq_printf(s, "DMA_CIE=    %08x\n", readl(d->base + DMA_CIE));
++	seq_printf(s, "DMA_CIS=    %08x\n", readl(d->base + DMA_CIS));
++	seq_printf(s, "DMA_CDLEN=  %08x\n", readl(d->base + DMA_CDLEN));
++	seq_printf(s, "Channel class %d\n", ldma_chan_get_class(c));
++	if (d->ver >= DMA_VER31) {
++		dma_addr_t rdesc, udesc;
++
++		hma_chan_get_cur_descp(c, &rdesc, &udesc);
++		seq_printf(s, "DMA_CDPNTR read desc %pad use desc %pad\n",
++			   &rdesc, &udesc);
++	} else {
++		seq_printf(s, "DMA_CDPNTR= %08x\n",
++			   readl(d->base + DMA_CDPTNR));
++	}
++	seq_printf(s, "DMA_CPDCNT= %08x\n", readl(d->base + DMA_CPDCNT));
++
++	if (d->ver > DMA_VER22) {
++		seq_printf(s, "DMA_C_DP_TICK=  %08x\n",
++			   readl(d->base + DMA_C_DP_TICK));
++		seq_printf(s, "DMA_C_HDRM=     %08x\n",
++			   readl(d->base + DMA_C_HDRM));
++		seq_printf(s, "DMA_C_BOFF=     %08x\n",
++			   readl(d->base + DMA_C_BOFF));
++		seq_printf(s, "DMA_C_ENDIAN=   %08x\n",
++			   readl(d->base + DMA_C_ENDIAN));
++	}
++
++	if (d->ver >= DMA_VER31) {
++		int i;
++
++		for (i = 0; i < DMA_MAX_CMD_FIFO; i++) {
++			ldma_update_bits(d, DMA_CS_FIFO_IDX,
++					 FIELD_PREP(DMA_CS_FIFO_IDX, i),
++					 DMA_CS);
++			seq_printf(s,
++				   "FIFO idx %d dw0 %x dw1 %x dw2 %x dw3 %x\n",
++				   i,
++				   readl(d->base + DMA_C_DFIFO_DW0),
++				   readl(d->base + DMA_C_DFIFO_DW1),
++				   readl(d->base + DMA_C_DFIFO_DW2),
++				   readl(d->base + DMA_C_DFIFO_DW3));
++		}
++	}
++	pm_runtime_put_sync(d->dev);
++
++	return 0;
++}
++
++static const struct seq_operations ldma_chan_reg_seq_ops = {
++	.start = ldma_chan_seq_start,
++	.next  = ldma_chan_seq_next,
++	.stop  = ldma_chan_seq_stop,
++	.show  = ldma_chan_reg_seq_show,
++};
++
++static int ldma_chan_reg_seq_open(struct inode *inode, struct file *file)
++{
++	struct seq_file *s;
++	int ret = seq_open(file, &ldma_chan_reg_seq_ops);
++
++	if (!ret) {
++		s = file->private_data;
++		s->private = inode->i_private;
++	}
++
++	return ret;
++}
++
++static const struct file_operations ldma_chan_reg_fops = {
++	.open    = ldma_chan_reg_seq_open,
++	.read    = seq_read,
++	.llseek  = seq_lseek,
++	.release = seq_release,
++};
++
++static int ldma_chan_desc_seq_show(struct seq_file *s, void *v)
++{
++	struct ldma_chan *c = (struct ldma_chan *)v;
++	struct dma_desc *desc;
++	struct ldma_dev *d;
++	int i;
++
++	if (unlikely(!c))
++		return -ENODEV;
++
++	if (!c->desc_cnt)
++		return 0;
++
++	if (ldma_chan_is_hw_desc(c))
++		return 0;
++
++	d = to_ldma_dev(c->vchan.chan.device);
++
++	seq_printf(s, "channel %d %s descriptor list:\n", c->nr, d->inst->name);
++	seq_puts(s, "No  address        dw0       dw1       status    ");
++	seq_puts(s, "laddr\n");
++	seq_puts(s, "------------------------------------------------------\n");
++
++	for (i = 0; i < c->desc_cnt; i++) {
++		desc = DMA_DESC(c, i);
++		seq_printf(s, "%03d ", i);
++		seq_printf(s, "%p  %08x  ", desc, desc->dw0);
++		seq_printf(s, "%08x  ", desc->dw1);
++		seq_printf(s, "%08x  ", desc->status.all);
++		seq_printf(s, "%08x\n", desc->laddr);
++		if (desc->status.field.own)
++			seq_puts(s, "    DMA  ");
++		else
++			seq_puts(s, "CPU  ");
++		if (desc->status.field.c)
++			seq_puts(s, "CPT  ");
++		else
++			seq_puts(s, "Progress  ");
++		if (desc->status.field.sop)
++			seq_puts(s, "SoP  ");
++		else
++			seq_puts(s, "No SoP  ");
++		if (desc->status.field.eop)
++			seq_puts(s, "EoP   ");
++		else
++			seq_puts(s, "No EoP  ");
++		seq_puts(s, "\n\n");
++	}
++
++	return 0;
++}
++
++static const struct seq_operations ldma_chan_desc_seq_ops = {
++	.start = ldma_chan_seq_start,
++	.next  = ldma_chan_seq_next,
++	.stop  = ldma_chan_seq_stop,
++	.show  = ldma_chan_desc_seq_show,
++};
++
++static int ldma_chan_desc_seq_open(struct inode *inode, struct file *file)
++{
++	struct seq_file *s;
++	int ret = seq_open(file, &ldma_chan_desc_seq_ops);
++
++	if (!ret) {
++		s = file->private_data;
++		s->private = inode->i_private;
++	}
++
++	return ret;
++}
++
++static const struct file_operations ldma_chan_desc_fops = {
++	.open    = ldma_chan_desc_seq_open,
++	.read    = seq_read,
++	.llseek  = seq_lseek,
++	.release = seq_release,
++};
++
++static int ldma_dev_port_show(struct seq_file *s, void *v)
++{
++	struct ldma_dev *d = s->private;
++	u32 reg;
++
++	seq_puts(s, "\nGeneral DMA Registers\n");
++	seq_puts(s, "-----------------------------------------\n");
++
++	pm_runtime_get_sync(d->dev);
++	seq_printf(s, "CLC=        %08x\n", readl(d->base + DMA_CLC));
++	seq_printf(s, "ID=         %08x\n", readl(d->base + DMA_ID));
++	seq_printf(s, "CTRL=       %08x\n", readl(d->base + DMA_CTRL));
++	seq_printf(s, "DMA_CPOLL=  %08x\n", readl(d->base + DMA_CPOLL));
++	seq_printf(s, "DMA_CS=     %08x\n", readl(d->base + DMA_CS));
++	seq_printf(s, "DMA_PS=     %08x\n", readl(d->base + DMA_PS));
++	seq_printf(s, "DMA_IRNEN=  %08x\n", readl(d->base + DMA_IRNEN));
++	seq_printf(s, "DMA_IRNCR=  %08x\n", readl(d->base + DMA_IRNCR));
++	seq_printf(s, "DMA_IRNICR= %08x\n", readl(d->base + DMA_IRNICR));
++
++	if (d->chan_nrs > 32) {
++		seq_printf(s, "DMA_IRNEN1=  %08x\n",
++			   readl(d->base + DMA_IRNEN1));
++		seq_printf(s, "DMA_IRNCR1=  %08x\n",
++			   readl(d->base + DMA_IRNCR1));
++		seq_printf(s, "DMA_IRNICR1= %08x\n",
++			   readl(d->base + DMA_IRNICR1));
++	}
++
++	if (d->ver > DMA_VER22) {
++		seq_printf(s, "DMA_ORRC=    %08x\n",
++			   readl(d->base + DMA_ORRC));
++		seq_printf(s, "DMA_LOG_CH=  %08x\n",
++			   readl(d->base + DMA_LOG_CH));
++	}
++
++	if (d->ver >= DMA_VER31) {
++		seq_printf(s, "DMA_OFS_ENC_TAB0= 0x%08x\n",
++			   readl(d->base + DMA_OFS_ENC_TAB0));
++		seq_printf(s, "DMA_OFS_ENC_TAB1= 0x%08x\n",
++			   readl(d->base + DMA_OFS_ENC_TAB1));
++	}
++
++	seq_puts(s, "\nDMA Port Registers\n");
++	seq_puts(s, "-----------------------------------------\n");
++	writel(0, d->base + DMA_PS);
++	reg = readl(d->base + DMA_PCTRL);
++	seq_printf(s, "DMA_PCTRL= %08x\n", reg);
++	pm_runtime_put_sync(d->dev);
++
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(ldma_dev_port);
++
++static int ldma_dev_cfg_show(struct seq_file *s, void *v)
++{
++	struct ldma_dev *d = s->private;
++
++	seq_printf(s, "\n%s controller configuration\n", d->inst->name);
++	seq_puts(s, "-----------------------------------------\n");
++	seq_printf(s, "Membase                  %px\n", d->base);
++	seq_printf(s, "Number of channels       %d\n", d->chan_nrs);
++	seq_printf(s, "Global polling counter   %d\n", d->pollcnt);
++	seq_printf(s, "Outstanding read counter %d\n", d->inst->orrc);
++	seq_printf(s, "Descriptor Size          %d byte\n", d->desc_sz);
++	seq_printf(s, "DMA burst mask           %d <0 ~ %d> byte\n",
++		   d->burst_mask, d->burst_mask);
++	seq_printf(s, "DMA channel flow control %s\n",
++		   d->flags & DMA_CHAN_FLOW_CTL ? "enable" : "disable");
++
++	seq_printf(s, "DMA desc fetch on demand %s\n",
++		   d->flags & DMA_DESC_FOD ? "enable" : "disable");
++
++	seq_printf(s, "DMA descriptor in        %s\n",
++		   d->flags & DMA_DESC_IN_SRAM ? "SRAM" : "DDR");
++
++	seq_printf(s, "DMA Byte enable function %s\n",
++		   d->flags & DMA_EN_BYTE_EN ? "enable" : "disable");
++
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(ldma_dev_cfg);
++
++static int burst_cfg_burst_len(int burst)
++{
++	if (burst < DMA_BURSTL_8DW)
++		return burst * 2;
++	else if (burst == DMA_BURSTL_8DW)
++		return 8;
++	else if (burst == DMA_BURSTL_16DW)
++		return 16;
++	else if (burst == DMA_BURSTL_32DW)
++		return 32;
++	else
++		return 0;
++}
++
++static int ldma_port_cfg_show(struct seq_file *s, void *v)
++{
++	struct ldma_dev *d = s->private;
++	struct ldma_port *p = d->ports;
++
++	seq_printf(s, "TX endian            %d\n", p->txendi);
++	seq_printf(s, "RX endian            %d\n", p->rxendi);
++	seq_printf(s, "TX burst length      %d dw\n",
++		   burst_cfg_burst_len(p->txbl));
++	seq_printf(s, "RX burst length      %d dw\n",
++		   burst_cfg_burst_len(p->rxbl));
++	seq_printf(s, "Pkt drop             %s\n",
++		   p->pkt_drop ? "Enable" : "Disable");
++	seq_printf(s, "Memory Flush         %s\n", "Disable");
++
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(ldma_port_cfg);
++
++static void *ldma_chan_cfg_seq_start(struct seq_file *s, loff_t *pos)
++{
++	struct ldma_dev *d = s->private;
++	struct ldma_chan *c;
++
++	if (*pos >= d->chan_nrs)
++		return NULL;
++
++	c = &d->chans[*pos];
++
++	return c;
++}
++
++static void *ldma_chan_cfg_seq_next(struct seq_file *s, void *v, loff_t *pos)
++{
++	struct ldma_dev *d = s->private;
++	struct ldma_chan *c;
++
++	if (++*pos >= d->chan_nrs)
++		return NULL;
++
++	c = &d->chans[*pos];
++
++	return c;
++}
++
++static void ldma_chan_cfg_seq_stop(struct seq_file *s, void *v)
++{
++}
++
++static int ldma_chan_cfg_seq_show(struct seq_file *s, void *v)
++{
++	struct ldma_chan *c = (struct ldma_chan *)v;
++	struct ldma_dev *d;
++
++	if (unlikely(!c))
++		return -ENODEV;
++
++	if (!(c->flags & CHAN_IN_USE))
++		return 0;
++	/* No need to show unnecessary info */
++
++	d = to_ldma_dev(c->vchan.chan.device);
++
++	seq_printf(s, "-----------------%s-------------------\n",
++		   d->inst->name);
++	seq_printf(s, "Channel id                    %d\n", c->nr);
++	seq_printf(s, "Channel direction             %s\n",
++		   ldma_chan_tx(c) ? "TX" : "RX");
++	seq_printf(s, "Channel Reset                 %d\n", c->rst);
++	seq_printf(s, "Channel OnOff                 %s\n",
++		   c->onoff ? "On" : "Off");
++	seq_printf(s, "Channel packet drop           %s\n",
++		   c->pden ? "Enable" : "Disable");
++	seq_printf(s, "Desc type                     %s\n",
++		   ldma_chan_is_hw_desc(c) ? "hw" : "sw");
++	if (!ldma_chan_is_hw_desc(c))
++		seq_printf(s, "Desc base                     %p\n",
++			   c->desc_base);
++	seq_printf(s, "Desc phys base                %pad\n", &c->desc_phys);
++	seq_printf(s, "Desc len                      %d\n", c->desc_cnt);
++	if (d->ver > DMA_VER22) {
++		seq_printf(s, "Non arb polling counter       %d\n",
++			   c->nonarb_cnt);
++		seq_printf(s, "Arbitration polling counter   %d\n",
++			   c->arb_cnt);
++		seq_printf(s, "Header mode transfer size     %d\n",
++			   c->hdrm_len);
++
++		seq_printf(s, "Byte offset length            %d\n",
++			   c->boff_len);
++		seq_printf(s, "Data endian                   %s\n",
++			   c->data_endian_en ? "Enable" : "Disable");
++		seq_printf(s, "Data endian type              %d\n",
++			   c->data_endian);
++		seq_printf(s, "Desc endian                   %s\n",
++			   c->desc_endian_en ? "Enable" : "Disable");
++		seq_printf(s, "Desc endian type              %d\n",
++			   c->desc_endian);
++	}
++
++	if (d->ver > DMA_VER30) {
++		seq_printf(s, "Header mode checksum          %s\n",
++			   c->hdrm_csum ? "Enable" : "Disable");
++		seq_printf(s, "Write non posted for DMA RX last beat %s\n",
++			   c->desc_rx_np ? "Enable" : "Disable");
++	}
++
++	seq_printf(s, "Channel is                    %s\n",
++		   c->flags & CHAN_IN_USE ? "In use" : "not used");
++	seq_printf(s, "Descriptor allocated by       %s\n",
++		   c->flags & DEVICE_ALLOC_DESC ?
++		   "Device" : "DMA controller");
++
++	return 0;
++}
++
++static const struct seq_operations ldma_chan_cfg_seq_ops = {
++	.start = ldma_chan_cfg_seq_start,
++	.next  = ldma_chan_cfg_seq_next,
++	.stop  = ldma_chan_cfg_seq_stop,
++	.show  = ldma_chan_cfg_seq_show,
++};
++
++static int ldma_chan_cfg_seq_open(struct inode *inode, struct file *file)
++{
++	struct seq_file *s;
++	int ret = seq_open(file, &ldma_chan_cfg_seq_ops);
++
++	if (!ret) {
++		s = file->private_data;
++		s->private = inode->i_private;
++	}
++
++	return ret;
++}
++
++static const struct file_operations ldma_chan_cfg_fops = {
++	.open    = ldma_chan_cfg_seq_open,
++	.read    = seq_read,
++	.llseek  = seq_lseek,
++	.release = seq_release,
++};
++
++static int ldma_debugfs_init(struct ldma_dev *d)
++{
++	struct dentry *file;
++
++	d->debugfs = debugfs_create_dir(d->inst->name, NULL);
++	if (!d->debugfs)
++		return -ENOMEM;
++
++	file = debugfs_create_file("chan_register", 0444, d->debugfs,
++				   d, &ldma_chan_reg_fops);
++	if (!file)
++		goto err;
++
++	file = debugfs_create_file("desc_list", 0444, d->debugfs,
++				   d, &ldma_chan_desc_fops);
++	if (!file)
++		goto err;
++	file = debugfs_create_file("ctrl_port_register", 0444,
++				   d->debugfs, d, &ldma_dev_port_fops);
++	if (!file)
++		goto err;
++
++	file = debugfs_create_file("ctrl_cfg", 0444, d->debugfs,
++				   d, &ldma_dev_cfg_fops);
++	if (!file)
++		goto err;
++
++	file = debugfs_create_file("port_cfg", 0444, d->debugfs,
++				   d, &ldma_port_cfg_fops);
++	if (!file)
++		goto err;
++	file = debugfs_create_file("chan_cfg", 0444, d->debugfs,
++				   d, &ldma_chan_cfg_fops);
++	if (!file)
++		goto err;
++	return 0;
++err:
++	debugfs_remove_recursive(d->debugfs);
++	return -ENOMEM;
++}
++#else
++static int ldma_debugfs_init(struct ldma_dev *d)
++{
++	return 0;
++}
++#endif /* CONFIG_DEBUG_FS */
++
++/*
++ * The configuration stored in the devicetree matches the configuration
++ * parameters of the peripheral instance and allows the driver to know which
++ * features are implemented and how it should behave. Users only configure
++ * what is necessary. All other setting will fall back to default setting
++ */
++static int ldma_parse_chan_dt(struct fwnode_handle *of_chan,
++			      struct ldma_dev *d)
++{
++	struct ldma_chan *c;
++	u32 v[2], val;
++	int ret;
++
++	ret = fwnode_property_read_u32(of_chan, "reg", &val);
++	if (ret)
++		return ret;
++
++	/* Sanity check for change range */
++	if (val >= d->chan_nrs)
++		return -ENODEV;
++
++	c = &d->chans[val];
++
++	/* Internal logic will handle error cases */
++	ret = fwnode_property_read_u32(of_chan, "chan,byte-offset", &val);
++	if (!ret)
++		c->boff_len = val;
++
++	ret = fwnode_property_read_u32(of_chan, "chan,non-arb-cnt", &val);
++	if (!ret)
++		c->nonarb_cnt = val;
++
++	ret = fwnode_property_read_u32(of_chan, "chan,arb-cnt", &val);
++	if (!ret)
++		c->arb_cnt = val;
++
++	if (c->arb_cnt > c->nonarb_cnt) {
++		dev_err(d->dev, "arb cnt should be less than no arb cnt\n");
++		return -EINVAL;
++	}
++
++	ret = fwnode_property_read_u32_array(of_chan, "chan,hdr-mode",
++					     v, ARRAY_SIZE(v));
++	if (!ret) {
++		c->hdrm_csum = v[1] ? true : false;
++		if (!c->hdrm_csum) {
++			if (v[0] == 0 || v[0] > DMA_HDR_LEN_MAX)
++				return -EINVAL;
++		}
++		c->hdrm_len = v[0];
++	}
++
++	ret = fwnode_property_read_u32_array(of_chan, "chan,hw-desc",
++					     v, ARRAY_SIZE(v));
++	if (!ret) {
++		u32 cnt = v[1];
++
++		if (!cnt) {
++			dev_err(d->dev,
++				"Channel %d must allocate descriptor first\n",
++				c->nr);
++			return -EINVAL;
++		}
++
++		if (cnt > DMA_MAX_DESC_NUM) {
++			dev_err(d->dev,
++				"Channel %d descriptor number out of range %d\n",
++				c->nr, cnt);
++			return -EINVAL;
++		}
++		c->desc_phys = v[0];
++		c->desc_cnt = cnt;
++		c->flags |= DMA_HW_DESC;
++	}
++
++	c->desc_rx_np = fwnode_property_read_bool(of_chan,
++						  "chan,desc-rx-nonpost");
++	return 0;
++}
++
+ static int ldma_parse_dt(struct ldma_dev *d)
+ {
+ 	struct fwnode_handle *fwnode = dev_fwnode(d->dev);
++	struct fwnode_handle *of_channels, *of_chan;
++	u32 rs_arr[DMA_MAX_RES_POOL * 2] = {0};
+ 	struct ldma_port *p;
+-	int i;
++	u32 rs_pid, rs_ofs;
++	int i, j, ret;
++	bool cpu_desc;
++	int rs_len;
++
++	if (d->flags & DMA_DATA_128BIT)
++		d->burst_mask = DMA_DESC_MASK_128;
++	else
++		d->burst_mask = DMA_DESC_MASK_64;
++
++	d->desc_sz = DMA_DESC_SIZE;
+ 
+ 	if (fwnode_property_read_bool(fwnode, "intel,dma-byte-en"))
+ 		d->flags |= DMA_EN_BYTE_EN;
+@@ -929,36 +1747,73 @@ static int ldma_parse_dt(struct ldma_dev
+ 	if (fwnode_property_read_bool(fwnode, "intel,dma-drb"))
+ 		d->flags |= DMA_DFT_DRB;
+ 
+-	if (fwnode_property_read_u32(fwnode, "intel,dma-poll-cnt",
+-				     &d->pollcnt))
++	if (fwnode_property_read_u32(fwnode, "intel,dma-poll-cnt", &d->pollcnt))
+ 		d->pollcnt = DMA_DFT_POLL_CNT;
+ 
+-	if (d->inst->chan_fc)
++	cpu_desc = fwnode_property_read_bool(fwnode, "mxl,dma-cpu-desc");
++
++	if (d->inst->chan_fc && !cpu_desc)
+ 		d->flags |= DMA_CHAN_FLOW_CTL;
+ 
+-	if (d->inst->desc_fod)
++	if (d->inst->desc_fod && !cpu_desc)
+ 		d->flags |= DMA_DESC_FOD;
+ 
+-	if (d->inst->desc_in_sram)
++	if (d->inst->desc_in_sram && !cpu_desc)
+ 		d->flags |= DMA_DESC_IN_SRAM;
+ 
+-	if (d->inst->valid_desc_fetch_ack)
++	if (d->inst->valid_desc_fetch_ack && !cpu_desc)
+ 		d->flags |= DMA_VALID_DESC_FETCH_ACK;
+ 
+-	if (d->ver > DMA_VER22) {
+-		if (!d->port_nrs)
++	if (d->ver <= DMA_VER22)
++		return 0;
++
++	if (!d->port_nrs)
++		return -EINVAL;
++
++	for (i = 0; i < d->port_nrs; i++) {
++		p = &d->ports[i];
++		p->rxendi = DMA_DFT_ENDIAN;
++		p->txendi = DMA_DFT_ENDIAN;
++		p->rxbl = DMA_DFT_BURST;
++		p->txbl = DMA_DFT_BURST;
++		p->pkt_drop = DMA_PKT_DROP_DIS;
++	}
++	rs_len = fwnode_property_count_u32(fwnode, "mxl,dma-rs-pool");
++	if (rs_len > 0) {
++		if (rs_len > ARRAY_SIZE(rs_arr)) {
++			dev_err(d->dev, "broken rs-pool %d %lu\n", rs_len, ARRAY_SIZE(rs_arr));
+ 			return -EINVAL;
++		}
+ 
+-		for (i = 0; i < d->port_nrs; i++) {
+-			p = &d->ports[i];
+-			p->rxendi = DMA_DFT_ENDIAN;
+-			p->txendi = DMA_DFT_ENDIAN;
+-			p->rxbl = DMA_DFT_BURST;
+-			p->txbl = DMA_DFT_BURST;
+-			p->pkt_drop = DMA_PKT_DROP_DIS;
++		if (fwnode_property_read_u32_array(fwnode, "mxl,dma-rs-pool", rs_arr,
++						   rs_len)) {
++			dev_err(d->dev, "Error reading rs pool\n");
++			return -EINVAL;
+ 		}
+-	}
+ 
++		for (i = 0, j = 0; i < rs_len; i += 2, j++) {
++			rs_pid = rs_arr[i];
++			rs_ofs = rs_arr[i + 1];
++			if (rs_pid >= DMA_MAX_RES_POOL ||
++			    rs_ofs >= DMA_MAX_RES_BOFS)
++				continue;
++			d->rs_pid[j] = rs_pid;
++			d->rs_ofs[j] = rs_ofs;
++		}
++	}
++	/* Channel based configuration if available, optional  */
++	of_channels = fwnode_get_named_child_node(fwnode, "ldma,channels");
++	if (of_channels) {
++		fwnode_for_each_child_node(of_channels, of_chan) {
++			ret = ldma_parse_chan_dt(of_chan, d);
++			if (ret) {
++				fwnode_handle_put(of_chan);
++				fwnode_handle_put(of_channels);
++				return -EINVAL;
++			}
++		}
++		fwnode_handle_put(of_channels);
++	}
+ 	return 0;
+ }
+ 
+@@ -1123,7 +1978,7 @@ static irqreturn_t dma_interrupt(int irq
+ 
+ 	irncr = readl(d->base + DMA_IRNCR);
+ 	if (!irncr) {
+-		dev_err(d->dev, "dummy interrupt\n");
++		dev_dbg(d->dev, "dummy interrupt\n");
+ 		return IRQ_NONE;
+ 	}
+ 
+@@ -1171,7 +2026,8 @@ ldma_prep_slave_sg(struct dma_chan *chan
+ 		return NULL;
+ 
+ 	if (d->ver > DMA_VER22)
+-		return ldma_chan_desc_cfg(chan, sgl->dma_address, sglen);
++		return ldma_chan_desc_cfg(chan, sgl->dma_address,
++					  sg_dma_len(sgl));
+ 
+ 	num = sg_nents_for_dma(sgl, sglen, DMA_MAX_SIZE);
+ 	ds = dma_alloc_desc_resource(num, c);
+@@ -1424,7 +2280,6 @@ static void ldma_dma_init_v3X(int i, str
+ 	c->onoff = DMA_CH_OFF;
+ 	c->rst = DMA_CHAN_RST;
+ 	c->abc_en = true;
+-	c->hdrm_csum = false;
+ 	c->boff_len = 0;
+ 	c->nr = i;
+ 	c->vchan.desc_free = dma_free_desc_resource;
+@@ -1435,11 +2290,7 @@ static int ldma_init_v22(struct ldma_dev
+ {
+ 	int ret;
+ 
+-	ret = device_property_read_u32(d->dev, "dma-channels", &d->chan_nrs);
+-	if (ret < 0) {
+-		dev_err(d->dev, "unable to read dma-channels property\n");
+-		return ret;
+-	}
++	device_property_read_u32(d->dev, "dma-channels", &d->chan_nrs);
+ 
+ 	d->irq = platform_get_irq(pdev, 0);
+ 	if (d->irq < 0)
+@@ -1707,6 +2558,7 @@ static int intel_ldma_probe(struct platf
+ 		return ret;
+ 	}
+ 
++	ldma_debugfs_init(d);
+ 	dev_info(dev, "Init done - rev: %x, ports: %d channels: %d\n", d->ver,
+ 		 d->port_nrs, d->chan_nrs);
+ 

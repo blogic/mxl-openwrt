@@ -1,0 +1,838 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] dmaengine: lgm: manage the descriptor rings of v3 controllers in system memory
+
+A v3 controller with mxl,dma-cpu-desc had no descriptor handling in the
+driver: prep_slave_sg only passed the base of a ring that the client
+built and polled itself, and the controller interrupt was not used.
+
+For these controllers the driver now owns one ring of 256 four-word
+descriptors per channel in coherent memory and implements the normal
+slave DMA flow. prep_slave_sg takes one buffer per transfer,
+issue_pending moves the issued transfers into free ring slots and hands
+them to the DMA, and the controller interrupt completes the finished
+slots and refills the ring. Descriptor words 0 and 1,
+the sideband of the switch PMAC, are the engine metadata of each
+transfer. A receive transfer reports the frame length as the residue,
+and a frame that does not fit one buffer completes as aborted.
+
+The controller interrupt is one line for all channels; the handler finds
+the channels in IRNCR, masks each of them and schedules its drain
+tasklet. The tasklet completes and refills from the ring in memory,
+calls the completion callbacks of the client, acknowledges IRNCR, clears
+CIS until it reads zero and unmasks. The interrupt node captures a request only on a rising edge of the channel
+request, so CIS must be zero when the channel is unmasked; a request
+that arrives while the channel is masked is captured and raises the
+interrupt at the unmask. Controllers without mxl,dma-cpu-desc keep the
+previous behaviour.
+
+The controller configuration leaves the descriptor fetch timeout off for
+these controllers, as the boot loader does. The driver enabled it for
+every v3 controller with a count of 50, which the vendor uses with the
+descriptors in SRAM. With the rings in system memory the receive channel
+of the CPU port stopped under load: it held one fetched descriptor,
+flagged a descriptor underrun although the ring was full, took no more
+frames from the switch and did not switch off any more. A TCP transmit
+test on the 10G port, which loads the bus with the transmit data while
+the receive channel fetches the descriptors for the ACKs, stopped the
+port on three of three boots. With the timeout off nine of nine runs
+over two boots pass and the underrun status stays clear.
+
+The debugfs register dumps select a channel or a port; they now do that
+under the device lock, as every other user of the select registers.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/Documentation/devicetree/bindings/dma/intel,ldma.yaml
++++ b/Documentation/devicetree/bindings/dma/intel,ldma.yaml
+@@ -83,8 +83,9 @@ properties:
+   mxl,dma-cpu-desc:
+     type: boolean
+     description:
+-      The CPU owns the descriptor rings of all channels. The rings are in
+-      system memory and the DMA polls them. Without this property the
++      The descriptor rings of all channels are in system memory, the
++      driver manages them for its DMA clients and the DMA polls them. The
++      controller then needs its interrupt. Without this property the
+       descriptors are in the memory of the queue manager, which tells the
+       DMA when to fetch a descriptor and controls the flow of each channel.
+ 
+--- a/drivers/dma/lgm/lgm-dma.c
++++ b/drivers/dma/lgm/lgm-dma.c
+@@ -178,6 +178,19 @@
+ #define DMA_DBURST_WR			BIT(6)
+ #define DMA_VALID_DESC_FETCH_ACK	BIT(7)
+ #define DMA_DFT_DRB			BIT(8)
++#define DMA_RING_MODE			BIT(9)
++
++#define DMA_RING_SIZE			256
++#define DMA_CCTRL_WAIT_US		10000
++#define DMA_CCTRL_WAIT_STEP_US		10
++#define DMA_RING_CTL_LEN		GENMASK(13, 0)
++#define DMA_RING_CTL_HADDR		GENMASK(26, 23)
++#define DMA_RING_CTL_EOP		BIT(28)
++#define DMA_RING_CTL_SOP		BIT(29)
++#define DMA_RING_CTL_DONE		BIT(30)
++#define DMA_RING_CTL_OWN		BIT(31)
++#define DMA_RING_CTL_FRAME		(DMA_RING_CTL_SOP | DMA_RING_CTL_EOP)
++#define DMA_RING_META_WORDS		2
+ 
+ #define DMA_ORRC_MAX_CNT		(SZ_32 - 1)
+ #define DMA_DFT_POLL_CNT		SZ_4
+@@ -266,6 +279,13 @@ struct ldma_chan {
+ 	struct dw2_desc_sw	*ds;
+ 	struct work_struct	work;
+ 	struct dma_slave_config config;
++	struct ldma_ring_desc	*ring;
++	dma_addr_t		ring_phys;
++	struct ldma_ring_txd	**ring_txd;
++	unsigned int		ring_head;
++	unsigned int		ring_tail;
++	unsigned int		ring_used;
++	struct tasklet_struct	ring_task;
+ };
+ 
+ struct ldma_port {
+@@ -308,6 +328,7 @@ struct ldma_dev {
+ 	u32			pollcnt;
+ 	const struct ldma_inst_data *inst;
+ 	struct workqueue_struct	*wq;
++	u32			irnen;
+ 	u32			rs_pid[DMA_MAX_RES_POOL];
+ 	u32			rs_ofs[DMA_MAX_RES_POOL];
+ 	u32			burst_mask;
+@@ -319,6 +340,20 @@ struct dw2_desc {
+ 	u32 addr;
+ } __packed __aligned(8);
+ 
++struct ldma_ring_desc {
++	__le32 dw0;
++	__le32 dw1;
++	__le32 addr;
++	__le32 ctl;
++} __aligned(16);
++
++struct ldma_ring_txd {
++	struct virt_dma_desc	vdesc;
++	dma_addr_t		addr;
++	u32			len;
++	u32			meta[DMA_RING_META_WORDS];
++};
++
+ struct dw2_desc_sw {
+ 	struct virt_dma_desc	vdesc;
+ 	struct ldma_chan	*chan;
+@@ -436,10 +471,16 @@ static void ldma_dev_reset(struct ldma_d
+ 
+ {
+ 	unsigned long flags;
++	u32 val;
+ 
+ 	spin_lock_irqsave(&d->dev_lock, flags);
+ 	ldma_update_bits(d, DMA_CTRL_RST, DMA_CTRL_RST, DMA_CTRL);
+ 	spin_unlock_irqrestore(&d->dev_lock, flags);
++
++	if (readl_poll_timeout_atomic(d->base + DMA_CTRL, val,
++				      !(val & DMA_CTRL_RST),
++				      DMA_CCTRL_WAIT_STEP_US, DMA_CCTRL_WAIT_US))
++		dev_err(d->dev, "controller reset timed out\n");
+ }
+ 
+ static void ldma_dev_pkt_arb_cfg(struct ldma_dev *d, bool enable)
+@@ -654,7 +695,8 @@ static int ldma_dev_cfg(struct ldma_dev
+ 
+ 	if (d->ver > DMA_VER22) {
+ 		ldma_dev_orrc_cfg(d);
+-		ldma_dev_df_tout_cfg(d, true, DMA_DFT_DESC_TCNT);
++		ldma_dev_df_tout_cfg(d, !(d->flags & DMA_RING_MODE),
++				     DMA_DFT_DESC_TCNT);
+ 	}
+ 
+ 	if (d->ver >= DMA_VER32)
+@@ -787,6 +829,28 @@ static void hma_chan_get_cur_descp(struc
+ 	*udesc = desc_phys + use_desc * d->desc_sz;
+ }
+ 
++static int ldma_chan_cctrl_wait(struct ldma_chan *c, u32 mask)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++	unsigned int tries = DMA_CCTRL_WAIT_US / DMA_CCTRL_WAIT_STEP_US;
++	unsigned long flags;
++	u32 val;
++
++	while (tries--) {
++		spin_lock_irqsave(&d->dev_lock, flags);
++		ldma_update_bits(d, DMA_CS_MASK, c->nr, DMA_CS);
++		val = readl(d->base + DMA_CCTRL);
++		spin_unlock_irqrestore(&d->dev_lock, flags);
++
++		if (!(val & mask))
++			return 0;
++
++		udelay(DMA_CCTRL_WAIT_STEP_US);
++	}
++
++	return -ETIMEDOUT;
++}
++
+ static int ldma_chan_on(struct ldma_chan *c)
+ {
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+@@ -810,7 +874,6 @@ static int ldma_chan_off(struct ldma_cha
+ {
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+ 	unsigned long flags;
+-	u32 val;
+ 	int ret;
+ 
+ 	spin_lock_irqsave(&d->dev_lock, flags);
+@@ -818,8 +881,7 @@ static int ldma_chan_off(struct ldma_cha
+ 	ldma_update_bits(d, DMA_CCTRL_ON, 0, DMA_CCTRL);
+ 	spin_unlock_irqrestore(&d->dev_lock, flags);
+ 
+-	ret = readl_poll_timeout_atomic(d->base + DMA_CCTRL, val,
+-					!(val & DMA_CCTRL_ON), 0, 10000);
++	ret = ldma_chan_cctrl_wait(c, DMA_CCTRL_ON);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -896,7 +958,6 @@ static int ldma_chan_reset(struct ldma_c
+ {
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+ 	unsigned long flags;
+-	u32 val;
+ 	int ret;
+ 
+ 	ret = ldma_chan_off(c);
+@@ -908,8 +969,7 @@ static int ldma_chan_reset(struct ldma_c
+ 	ldma_update_bits(d, DMA_CCTRL_RST, DMA_CCTRL_RST, DMA_CCTRL);
+ 	spin_unlock_irqrestore(&d->dev_lock, flags);
+ 
+-	ret = readl_poll_timeout_atomic(d->base + DMA_CCTRL, val,
+-					!(val & DMA_CCTRL_RST), 0, 10000);
++	ret = ldma_chan_cctrl_wait(c, DMA_CCTRL_RST);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1093,9 +1153,15 @@ static int ldma_chan_cfg(struct ldma_cha
+ 	unsigned long flags;
+ 	u32 reg;
+ 
++	if (c->rst) {
++		ldma_chan_cctrl_cfg(c, DMA_CCTRL_RST);
++		if (ldma_chan_cctrl_wait(c, DMA_CCTRL_RST))
++			dev_err(d->dev, "reset of channel %d timed out\n",
++				c->nr);
++	}
++
+ 	reg = c->pden ? DMA_CCTRL_PDEN : 0;
+ 	reg |= c->onoff ? DMA_CCTRL_ON : 0;
+-	reg |= c->rst ? DMA_CCTRL_RST : 0;
+ 
+ 	ldma_chan_cctrl_cfg(c, reg);
+ 	ldma_chan_irq_init(c);
+@@ -1179,7 +1245,12 @@ static void ldma_chan_seq_stop(struct se
+ static int ldma_chan_reg_seq_show(struct seq_file *s, void *v)
+ {
+ 	struct ldma_chan *c = (struct ldma_chan *)v;
++	u32 cctrl, cdba, cie, cis, cdlen, cdptnr, cpdcnt;
++	u32 tick = 0, hdrm = 0, boff = 0, endian = 0;
++	u32 fifo[DMA_MAX_CMD_FIFO][4] = {};
++	unsigned long flags;
+ 	struct ldma_dev *d;
++	int i;
+ 
+ 	if (unlikely(!c))
+ 		return -ENODEV;
+@@ -1189,17 +1260,42 @@ static int ldma_chan_reg_seq_show(struct
+ 	if (!(c->flags & CHAN_IN_USE))
+ 		return 0;
+ 
+-	seq_printf(s, "----------%s chan %d---------------\n",
+-		   d->inst->name, c->nr);
+ 	pm_runtime_get_sync(d->dev);
+-	/* XXX, Lock */
++
++	spin_lock_irqsave(&d->dev_lock, flags);
+ 	ldma_update_bits(d, DMA_CS_MASK, c->nr, DMA_CS);
+-	seq_printf(s, "DMA_CCTRL=  %08x\n", readl(d->base + DMA_CCTRL));
+-	seq_printf(s, "DMA_CDBA=   %08x\n", readl(d->base + DMA_CDBA));
++	cctrl = readl(d->base + DMA_CCTRL);
++	cdba = readl(d->base + DMA_CDBA);
++	cie = readl(d->base + DMA_CIE);
++	cis = readl(d->base + DMA_CIS);
++	cdlen = readl(d->base + DMA_CDLEN);
++	cdptnr = readl(d->base + DMA_CDPTNR);
++	cpdcnt = readl(d->base + DMA_CPDCNT);
++
++	if (d->ver > DMA_VER22) {
++		tick = readl(d->base + DMA_C_DP_TICK);
++		hdrm = readl(d->base + DMA_C_HDRM);
++		boff = readl(d->base + DMA_C_BOFF);
++		endian = readl(d->base + DMA_C_ENDIAN);
++	}
+ 
+-	seq_printf(s, "DMA_CIE=    %08x\n", readl(d->base + DMA_CIE));
+-	seq_printf(s, "DMA_CIS=    %08x\n", readl(d->base + DMA_CIS));
+-	seq_printf(s, "DMA_CDLEN=  %08x\n", readl(d->base + DMA_CDLEN));
++	for (i = 0; d->ver >= DMA_VER31 && i < DMA_MAX_CMD_FIFO; i++) {
++		ldma_update_bits(d, DMA_CS_FIFO_IDX,
++				 FIELD_PREP(DMA_CS_FIFO_IDX, i), DMA_CS);
++		fifo[i][0] = readl(d->base + DMA_C_DFIFO_DW0);
++		fifo[i][1] = readl(d->base + DMA_C_DFIFO_DW1);
++		fifo[i][2] = readl(d->base + DMA_C_DFIFO_DW2);
++		fifo[i][3] = readl(d->base + DMA_C_DFIFO_DW3);
++	}
++	spin_unlock_irqrestore(&d->dev_lock, flags);
++
++	seq_printf(s, "----------%s chan %d---------------\n",
++		   d->inst->name, c->nr);
++	seq_printf(s, "DMA_CCTRL=  %08x\n", cctrl);
++	seq_printf(s, "DMA_CDBA=   %08x\n", cdba);
++	seq_printf(s, "DMA_CIE=    %08x\n", cie);
++	seq_printf(s, "DMA_CIS=    %08x\n", cis);
++	seq_printf(s, "DMA_CDLEN=  %08x\n", cdlen);
+ 	seq_printf(s, "Channel class %d\n", ldma_chan_get_class(c));
+ 	if (d->ver >= DMA_VER31) {
+ 		dma_addr_t rdesc, udesc;
+@@ -1208,38 +1304,21 @@ static int ldma_chan_reg_seq_show(struct
+ 		seq_printf(s, "DMA_CDPNTR read desc %pad use desc %pad\n",
+ 			   &rdesc, &udesc);
+ 	} else {
+-		seq_printf(s, "DMA_CDPNTR= %08x\n",
+-			   readl(d->base + DMA_CDPTNR));
++		seq_printf(s, "DMA_CDPNTR= %08x\n", cdptnr);
+ 	}
+-	seq_printf(s, "DMA_CPDCNT= %08x\n", readl(d->base + DMA_CPDCNT));
++	seq_printf(s, "DMA_CPDCNT= %08x\n", cpdcnt);
+ 
+ 	if (d->ver > DMA_VER22) {
+-		seq_printf(s, "DMA_C_DP_TICK=  %08x\n",
+-			   readl(d->base + DMA_C_DP_TICK));
+-		seq_printf(s, "DMA_C_HDRM=     %08x\n",
+-			   readl(d->base + DMA_C_HDRM));
+-		seq_printf(s, "DMA_C_BOFF=     %08x\n",
+-			   readl(d->base + DMA_C_BOFF));
+-		seq_printf(s, "DMA_C_ENDIAN=   %08x\n",
+-			   readl(d->base + DMA_C_ENDIAN));
++		seq_printf(s, "DMA_C_DP_TICK=  %08x\n", tick);
++		seq_printf(s, "DMA_C_HDRM=     %08x\n", hdrm);
++		seq_printf(s, "DMA_C_BOFF=     %08x\n", boff);
++		seq_printf(s, "DMA_C_ENDIAN=   %08x\n", endian);
+ 	}
+ 
+-	if (d->ver >= DMA_VER31) {
+-		int i;
++	for (i = 0; d->ver >= DMA_VER31 && i < DMA_MAX_CMD_FIFO; i++)
++		seq_printf(s, "FIFO idx %d dw0 %x dw1 %x dw2 %x dw3 %x\n", i,
++			   fifo[i][0], fifo[i][1], fifo[i][2], fifo[i][3]);
+ 
+-		for (i = 0; i < DMA_MAX_CMD_FIFO; i++) {
+-			ldma_update_bits(d, DMA_CS_FIFO_IDX,
+-					 FIELD_PREP(DMA_CS_FIFO_IDX, i),
+-					 DMA_CS);
+-			seq_printf(s,
+-				   "FIFO idx %d dw0 %x dw1 %x dw2 %x dw3 %x\n",
+-				   i,
+-				   readl(d->base + DMA_C_DFIFO_DW0),
+-				   readl(d->base + DMA_C_DFIFO_DW1),
+-				   readl(d->base + DMA_C_DFIFO_DW2),
+-				   readl(d->base + DMA_C_DFIFO_DW3));
+-		}
+-	}
+ 	pm_runtime_put_sync(d->dev);
+ 
+ 	return 0;
+@@ -1354,6 +1433,7 @@ static const struct file_operations ldma
+ static int ldma_dev_port_show(struct seq_file *s, void *v)
+ {
+ 	struct ldma_dev *d = s->private;
++	unsigned long flags;
+ 	u32 reg;
+ 
+ 	seq_puts(s, "\nGeneral DMA Registers\n");
+@@ -1395,8 +1475,10 @@ static int ldma_dev_port_show(struct seq
+ 
+ 	seq_puts(s, "\nDMA Port Registers\n");
+ 	seq_puts(s, "-----------------------------------------\n");
++	spin_lock_irqsave(&d->dev_lock, flags);
+ 	writel(0, d->base + DMA_PS);
+ 	reg = readl(d->base + DMA_PCTRL);
++	spin_unlock_irqrestore(&d->dev_lock, flags);
+ 	seq_printf(s, "DMA_PCTRL= %08x\n", reg);
+ 	pm_runtime_put_sync(d->dev);
+ 
+@@ -1752,6 +1834,9 @@ static int ldma_parse_dt(struct ldma_dev
+ 
+ 	cpu_desc = fwnode_property_read_bool(fwnode, "mxl,dma-cpu-desc");
+ 
++	if (cpu_desc && d->ver > DMA_VER22)
++		d->flags |= DMA_RING_MODE;
++
+ 	if (d->inst->chan_fc && !cpu_desc)
+ 		d->flags |= DMA_CHAN_FLOW_CTL;
+ 
+@@ -1866,12 +1951,358 @@ static void ldma_chan_irq_en(struct ldma
+ 	spin_unlock_irqrestore(&d->dev_lock, flags);
+ }
+ 
++static bool ldma_ring_mode(struct ldma_dev *d)
++{
++	return d->flags & DMA_RING_MODE;
++}
++
++static struct ldma_ring_txd *to_ldma_ring_txd(struct virt_dma_desc *vdesc)
++{
++	return container_of(vdesc, struct ldma_ring_txd, vdesc);
++}
++
++static void ldma_ring_txd_free(struct virt_dma_desc *vdesc)
++{
++	kfree(to_ldma_ring_txd(vdesc));
++}
++
++static void *ldma_ring_meta_get_ptr(struct dma_async_tx_descriptor *tx,
++				    size_t *payload_len, size_t *max_len)
++{
++	struct ldma_ring_txd *txd = container_of(tx, struct ldma_ring_txd,
++						 vdesc.tx);
++
++	*payload_len = sizeof(txd->meta);
++	*max_len = sizeof(txd->meta);
++
++	return txd->meta;
++}
++
++static int ldma_ring_meta_set_len(struct dma_async_tx_descriptor *tx,
++				  size_t payload_len)
++{
++	struct ldma_ring_txd *txd = container_of(tx, struct ldma_ring_txd,
++						 vdesc.tx);
++
++	return payload_len > sizeof(txd->meta) ? -EINVAL : 0;
++}
++
++static struct dma_descriptor_metadata_ops ldma_ring_meta_ops = {
++	.get_ptr = ldma_ring_meta_get_ptr,
++	.set_len = ldma_ring_meta_set_len,
++};
++
++static void ldma_ring_irnen_set(struct ldma_dev *d, unsigned int nr,
++				bool enable)
++{
++	lockdep_assert_held(&d->dev_lock);
++
++	if (enable)
++		d->irnen |= BIT(nr);
++	else
++		d->irnen &= ~BIT(nr);
++
++	writel(d->irnen, d->base + DMA_IRNEN);
++}
++
++static void ldma_ring_irq_set(struct ldma_chan *c, bool enable)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++	unsigned long flags;
++
++	spin_lock_irqsave(&d->dev_lock, flags);
++	writel(c->nr, d->base + DMA_CS);
++	writel(enable ? DMA_CI_EOP : 0, d->base + DMA_CIE);
++	writel(DMA_CI_ALL, d->base + DMA_CIS);
++	ldma_ring_irnen_set(d, c->nr, enable);
++	writel(BIT(c->nr), d->base + DMA_IRNCR);
++	spin_unlock_irqrestore(&d->dev_lock, flags);
++}
++
++static void ldma_ring_fill(struct ldma_chan *c)
++{
++	struct virt_dma_desc *vdesc, *tmp;
++	struct ldma_ring_desc *hw;
++	struct ldma_ring_txd *txd;
++	u32 ctl;
++
++	lockdep_assert_held(&c->vchan.lock);
++
++	list_for_each_entry_safe(vdesc, tmp, &c->vchan.desc_issued, node) {
++		if (c->ring_used == DMA_RING_SIZE)
++			break;
++
++		txd = to_ldma_ring_txd(vdesc);
++		hw = &c->ring[c->ring_head];
++
++		ctl = FIELD_PREP(DMA_RING_CTL_LEN, txd->len) |
++		      FIELD_PREP(DMA_RING_CTL_HADDR, upper_32_bits(txd->addr)) |
++		      DMA_RING_CTL_OWN;
++		if (ldma_chan_tx(c))
++			ctl |= DMA_RING_CTL_FRAME;
++
++		hw->dw0 = cpu_to_le32(txd->meta[0]);
++		hw->dw1 = cpu_to_le32(txd->meta[1]);
++		hw->addr = cpu_to_le32(lower_32_bits(txd->addr));
++		dma_wmb();
++		WRITE_ONCE(hw->ctl, cpu_to_le32(ctl));
++
++		list_del(&vdesc->node);
++		c->ring_txd[c->ring_head] = txd;
++		c->ring_head = (c->ring_head + 1) % DMA_RING_SIZE;
++		c->ring_used++;
++	}
++}
++
++static void ldma_ring_complete(struct ldma_chan *c, struct list_head *done)
++{
++	struct ldma_ring_desc *hw;
++	struct ldma_ring_txd *txd;
++	u32 ctl, len;
++
++	lockdep_assert_held(&c->vchan.lock);
++
++	while (c->ring_used) {
++		hw = &c->ring[c->ring_tail];
++		ctl = le32_to_cpu(READ_ONCE(hw->ctl));
++		if (ctl & DMA_RING_CTL_OWN)
++			break;
++
++		if (!ldma_chan_tx(c) && !(ctl & DMA_RING_CTL_DONE))
++			break;
++
++		dma_rmb();
++		txd = c->ring_txd[c->ring_tail];
++		c->ring_txd[c->ring_tail] = NULL;
++		c->ring_tail = (c->ring_tail + 1) % DMA_RING_SIZE;
++		c->ring_used--;
++
++		txd->vdesc.tx_result.result = DMA_TRANS_NOERROR;
++		txd->vdesc.tx_result.residue = 0;
++
++		if (!ldma_chan_tx(c)) {
++			len = FIELD_GET(DMA_RING_CTL_LEN, ctl);
++			txd->meta[0] = le32_to_cpu(hw->dw0);
++			txd->meta[1] = le32_to_cpu(hw->dw1);
++			if ((ctl & DMA_RING_CTL_FRAME) != DMA_RING_CTL_FRAME ||
++			    len > txd->len)
++				txd->vdesc.tx_result.result = DMA_TRANS_ABORTED;
++			else
++				txd->vdesc.tx_result.residue = txd->len - len;
++		}
++
++		dma_cookie_complete(&txd->vdesc.tx);
++		list_add_tail(&txd->vdesc.node, done);
++	}
++}
++
++static u32 ldma_ring_irq_ack(struct ldma_chan *c)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++	u32 stat;
++
++	spin_lock_irq(&d->dev_lock);
++	writel(c->nr, d->base + DMA_CS);
++	stat = readl(d->base + DMA_CIS) & DMA_CI_EOP;
++	if (stat)
++		writel(stat, d->base + DMA_CIS);
++	spin_unlock_irq(&d->dev_lock);
++
++	return stat;
++}
++
++static void ldma_ring_drain(struct ldma_chan *c)
++{
++	struct virt_dma_desc *vdesc, *tmp;
++	struct dmaengine_desc_callback cb;
++	unsigned long flags;
++	LIST_HEAD(done);
++
++	spin_lock_irqsave(&c->vchan.lock, flags);
++	ldma_ring_complete(c, &done);
++	ldma_ring_fill(c);
++	spin_unlock_irqrestore(&c->vchan.lock, flags);
++
++	list_for_each_entry_safe(vdesc, tmp, &done, node) {
++		dmaengine_desc_get_callback(&vdesc->tx, &cb);
++		list_del(&vdesc->node);
++		dmaengine_desc_callback_invoke(&cb, &vdesc->tx_result);
++		vchan_vdesc_fini(vdesc);
++	}
++}
++
++static void ldma_ring_task(struct tasklet_struct *t)
++{
++	struct ldma_chan *c = from_tasklet(c, t, ring_task);
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++
++	ldma_ring_drain(c);
++
++	writel(BIT(c->nr), d->base + DMA_IRNCR);
++	while (ldma_ring_irq_ack(c))
++		ldma_ring_drain(c);
++
++	spin_lock_irq(&d->dev_lock);
++	ldma_ring_irnen_set(d, c->nr, true);
++	spin_unlock_irq(&d->dev_lock);
++}
++
++static irqreturn_t ldma_ring_interrupt(int irq, void *dev_id)
++{
++	struct ldma_dev *d = dev_id;
++	unsigned long irncr;
++	struct ldma_chan *c;
++	u32 cid;
++
++	irncr = readl(d->base + DMA_IRNCR);
++	if (!irncr)
++		return IRQ_NONE;
++
++	spin_lock(&d->dev_lock);
++	for_each_set_bit(cid, &irncr, d->chan_nrs) {
++		c = &d->chans[cid];
++		ldma_ring_irnen_set(d, cid, false);
++		tasklet_schedule(&c->ring_task);
++	}
++	spin_unlock(&d->dev_lock);
++
++	return IRQ_HANDLED;
++}
++
++static void ldma_ring_issue_pending(struct ldma_chan *c)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&c->vchan.lock, flags);
++
++	if (!c->desc_init) {
++		ldma_chan_cfg(c);
++		memset(c->ring, 0, DMA_RING_SIZE * sizeof(*c->ring));
++		c->ring_head = 0;
++		c->ring_tail = 0;
++		c->ring_used = 0;
++		ldma_chan_desc_hw_cfg(c, c->ring_phys, DMA_RING_SIZE);
++		ldma_ring_irq_set(c, true);
++	}
++
++	if (vchan_issue_pending(&c->vchan))
++		ldma_ring_fill(c);
++
++	spin_unlock_irqrestore(&c->vchan.lock, flags);
++
++	if (c->onoff != DMA_CH_ON)
++		ldma_chan_on(c);
++}
++
++static struct dma_async_tx_descriptor *
++ldma_ring_prep_slave_sg(struct ldma_chan *c, struct scatterlist *sgl,
++			unsigned int sglen, unsigned long flags)
++{
++	struct ldma_ring_txd *txd;
++
++	if (sglen != 1 || sg_dma_len(sgl) > FIELD_MAX(DMA_RING_CTL_LEN))
++		return NULL;
++
++	txd = kzalloc(sizeof(*txd), GFP_NOWAIT);
++	if (!txd)
++		return NULL;
++
++	txd->addr = sg_dma_address(sgl);
++	txd->len = sg_dma_len(sgl);
++	txd->vdesc.tx.metadata_ops = &ldma_ring_meta_ops;
++
++	return vchan_tx_prep(&c->vchan, &txd->vdesc, flags);
++}
++
++static int ldma_ring_terminate_all(struct ldma_chan *c)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++	unsigned long flags;
++	unsigned int slot;
++	LIST_HEAD(head);
++	int ret;
++
++	ldma_ring_irq_set(c, false);
++	synchronize_irq(d->irq);
++	tasklet_kill(&c->ring_task);
++	ldma_ring_irq_set(c, false);
++	ret = ldma_chan_reset(c);
++	c->desc_init = false;
++	c->onoff = DMA_CH_OFF;
++
++	spin_lock_irqsave(&c->vchan.lock, flags);
++	for (slot = 0; slot < DMA_RING_SIZE; slot++) {
++		if (!c->ring_txd[slot])
++			continue;
++
++		list_add_tail(&c->ring_txd[slot]->vdesc.node, &head);
++		c->ring_txd[slot] = NULL;
++	}
++	c->ring_used = 0;
++	vchan_get_all_descriptors(&c->vchan, &head);
++	spin_unlock_irqrestore(&c->vchan.lock, flags);
++
++	vchan_dma_desc_free_list(&c->vchan, &head);
++
++	return ret;
++}
++
++static int ldma_ring_alloc_chan_resources(struct ldma_chan *c)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++
++	c->ring = dma_alloc_coherent(d->dev, DMA_RING_SIZE * sizeof(*c->ring),
++				     &c->ring_phys, GFP_KERNEL);
++	if (!c->ring)
++		return -ENOMEM;
++
++	c->ring_txd = kcalloc(DMA_RING_SIZE, sizeof(*c->ring_txd), GFP_KERNEL);
++	if (!c->ring_txd) {
++		dma_free_coherent(d->dev, DMA_RING_SIZE * sizeof(*c->ring),
++				  c->ring, c->ring_phys);
++		c->ring = NULL;
++		return -ENOMEM;
++	}
++
++	c->vchan.desc_free = ldma_ring_txd_free;
++	tasklet_setup(&c->ring_task, ldma_ring_task);
++	c->desc_init = false;
++	c->flags |= CHAN_IN_USE;
++
++	return DMA_RING_SIZE;
++}
++
++static void ldma_ring_free_chan_resources(struct ldma_chan *c)
++{
++	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
++
++	ldma_ring_terminate_all(c);
++	vchan_free_chan_resources(&c->vchan);
++
++	kfree(c->ring_txd);
++	c->ring_txd = NULL;
++	dma_free_coherent(d->dev, DMA_RING_SIZE * sizeof(*c->ring), c->ring,
++			  c->ring_phys);
++	c->ring = NULL;
++	c->flags &= ~CHAN_IN_USE;
++}
++
++static void ldma_ring_synchronize(struct dma_chan *chan)
++{
++	vchan_synchronize(&to_ldma_chan(chan)->vchan);
++}
++
+ static void ldma_issue_pending(struct dma_chan *chan)
+ {
+ 	struct ldma_chan *c = to_ldma_chan(chan);
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+ 	unsigned long flags;
+ 
++	if (ldma_ring_mode(d)) {
++		ldma_ring_issue_pending(c);
++		return;
++	}
++
+ 	if (d->ver == DMA_VER22) {
+ 		spin_lock_irqsave(&c->vchan.lock, flags);
+ 		if (vchan_issue_pending(&c->vchan)) {
+@@ -1914,6 +2345,9 @@ static int ldma_terminate_all(struct dma
+ 	unsigned long flags;
+ 	LIST_HEAD(head);
+ 
++	if (ldma_ring_mode(to_ldma_dev(chan->device)))
++		return ldma_ring_terminate_all(c);
++
+ 	spin_lock_irqsave(&c->vchan.lock, flags);
+ 	vchan_get_all_descriptors(&c->vchan, &head);
+ 	spin_unlock_irqrestore(&c->vchan.lock, flags);
+@@ -1946,7 +2380,7 @@ ldma_tx_status(struct dma_chan *chan, dm
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+ 	enum dma_status status = DMA_COMPLETE;
+ 
+-	if (d->ver == DMA_VER22)
++	if (d->ver == DMA_VER22 || ldma_ring_mode(d))
+ 		status = dma_cookie_status(chan, cookie, txstate);
+ 
+ 	return status;
+@@ -2025,6 +2459,9 @@ ldma_prep_slave_sg(struct dma_chan *chan
+ 	if (!sgl)
+ 		return NULL;
+ 
++	if (ldma_ring_mode(d))
++		return ldma_ring_prep_slave_sg(c, sgl, sglen, flags);
++
+ 	if (d->ver > DMA_VER22)
+ 		return ldma_chan_desc_cfg(chan, sgl->dma_address,
+ 					  sg_dma_len(sgl));
+@@ -2124,6 +2561,9 @@ static int ldma_alloc_chan_resources(str
+ 	struct device *dev = c->vchan.chan.device->dev;
+ 	size_t	desc_sz;
+ 
++	if (ldma_ring_mode(d))
++		return ldma_ring_alloc_chan_resources(c);
++
+ 	if (d->ver > DMA_VER22) {
+ 		c->flags |= CHAN_IN_USE;
+ 		return 0;
+@@ -2149,6 +2589,11 @@ static void ldma_free_chan_resources(str
+ 	struct ldma_chan *c = to_ldma_chan(chan);
+ 	struct ldma_dev *d = to_ldma_dev(c->vchan.chan.device);
+ 
++	if (ldma_ring_mode(d)) {
++		ldma_ring_free_chan_resources(c);
++		return;
++	}
++
+ 	if (d->ver == DMA_VER22) {
+ 		dma_pool_destroy(c->desc_pool);
+ 		c->desc_pool = NULL;
+@@ -2445,7 +2890,17 @@ static int intel_ldma_probe(struct platf
+ 		return PTR_ERR(d->rst);
+ 
+ 	clk_prepare_enable(d->core_clk);
+-	reset_control_deassert(d->rst);
++
++	if (device_property_read_bool(dev, "mxl,dma-cpu-desc")) {
++		ret = reset_control_assert(d->rst);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "failed to assert the reset\n");
++	}
++
++	ret = reset_control_deassert(d->rst);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to release the reset\n");
+ 
+ 	ret = devm_add_action_or_reset(dev, ldma_clk_disable, d);
+ 	if (ret) {
+@@ -2530,6 +2985,16 @@ static int intel_ldma_probe(struct platf
+ 	dma_dev->device_pause = ldma_pause_chan;
+ 	dma_dev->device_prep_slave_sg = ldma_prep_slave_sg;
+ 
++	if (ldma_ring_mode(d)) {
++		dma_dev->device_config = ldma_slave_config;
++		dma_dev->device_synchronize = ldma_ring_synchronize;
++		dma_dev->directions = BIT(DMA_MEM_TO_DEV) |
++				      BIT(DMA_DEV_TO_MEM);
++		dma_dev->residue_granularity =
++					DMA_RESIDUE_GRANULARITY_DESCRIPTOR;
++		dma_dev->desc_metadata_modes = DESC_METADATA_ENGINE;
++	}
++
+ 	if (d->ver == DMA_VER22) {
+ 		dma_dev->device_config = ldma_slave_config;
+ 		dma_dev->device_synchronize = ldma_synchronize;
+@@ -2545,6 +3010,18 @@ static int intel_ldma_probe(struct platf
+ 
+ 	ldma_dev_init(d);
+ 
++	if (ldma_ring_mode(d)) {
++		d->irnen = readl(d->base + DMA_IRNEN);
++		d->irq = platform_get_irq(pdev, 0);
++		if (d->irq < 0)
++			return d->irq;
++
++		ret = devm_request_irq(dev, d->irq, ldma_ring_interrupt, 0,
++				       DRIVER_NAME, d);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = dma_async_device_register(dma_dev);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to register slave DMA engine device\n");
