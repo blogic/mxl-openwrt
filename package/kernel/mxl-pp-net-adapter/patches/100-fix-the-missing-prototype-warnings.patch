@@ -1,0 +1,67 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] pp_net_adapter: fix the missing prototype warnings
+
+The 6.18 kernel builds with -Wmissing-prototypes, and the target has
+CONFIG_WERROR=y. The debugfs helpers and dut_dev_rx_handler() are used
+in their own file only: make them static. No functional change.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/pp_network_adapter_debugfs.c
++++ b/pp_network_adapter_debugfs.c
+@@ -482,7 +482,7 @@ static struct notifier_block notifier =
+ /**
+  * @brief Create a session with SKBs using the pktprs layer
+  */
+-void __net_adapter_dbg_sess_create(struct seq_file *f)
++static void __net_adapter_dbg_sess_create(struct seq_file *f)
+ {
+ 	struct packet_type ptype;
+ 	const struct ethhdr *eth;
+@@ -572,7 +572,7 @@ static const struct file_operations dbg_
+ /**
+  * @brief Create a static session w/o packets
+  */
+-void __net_adapter_dbg_static_sess_create(struct seq_file *f)
++static void __net_adapter_dbg_static_sess_create(struct seq_file *f)
+ {
+ 	struct pp_port_cfg cfg;
+ 	u32 sess_id;
+@@ -649,7 +649,7 @@ static const struct file_operations dbg_
+  * @brief Setting ingress and egress packets for debug session
+  *        creation
+  */
+-void __net_adapter_dbg_pkt_set(char *cmd_buf, void *data)
++static void __net_adapter_dbg_pkt_set(char *cmd_buf, void *data)
+ {
+ 	struct dbg_pkt *pkt;
+ 	char *str, byte[3];
+@@ -691,7 +691,7 @@ void __net_adapter_dbg_pkt_set(char *cmd
+ /**
+  * @brief Print ingress and egress debug packets
+  */
+-void __net_adapter_pr_pkt_buf_show(struct seq_file *f)
++static void __net_adapter_pr_pkt_buf_show(struct seq_file *f)
+ {
+ 	struct dbg_pkt *pkt;
+ 	u32 i;
+@@ -881,7 +881,7 @@ static void __net_adapter_sess_args_help
+ /**
+  * @brief Set Session create arguments
+  */
+-void __net_adapter_sess_args_set(char *args, void *data)
++static void __net_adapter_sess_args_set(char *args, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	enum sess_args_opts opt;
+--- a/pp_network_adapter_dut.c
++++ b/pp_network_adapter_dut.c
+@@ -244,7 +244,7 @@ static void dut_dev_setup(struct net_dev
+ 	strcpy(dev->name, "dutdev0");
+ }
+ 
+-int32_t dut_dev_rx_handler(struct net_device *rxif, struct net_device *txif,
++static int32_t dut_dev_rx_handler(struct net_device *rxif, struct net_device *txif,
+         struct sk_buff *skb, int32_t len)
+ {
+ 	memcpy(dbg_pp_desc, skb->buf_base, sizeof(dbg_pp_desc));
