@@ -25,7 +25,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 
 --- a/drivers/idle/intel_idle.c
 +++ b/drivers/idle/intel_idle.c
-@@ -379,6 +379,43 @@ static struct cpuidle_state byt_cstates[
+@@ -387,6 +387,43 @@ static struct cpuidle_state byt_cstates[
  		.enter = NULL }
  };
  
@@ -69,7 +69,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static struct cpuidle_state cht_cstates[] __initdata = {
  	{
  		.name = "C1",
-@@ -1484,6 +1521,11 @@ static const struct idle_cpu idle_cpu_by
+@@ -1492,6 +1529,11 @@ static const struct idle_cpu idle_cpu_by
  	.disable_promotion_to_c1e = true,
  };
  
@@ -81,7 +81,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static const struct idle_cpu idle_cpu_cht __initconst = {
  	.state_table = cht_cstates,
  	.disable_promotion_to_c1e = true,
-@@ -1638,6 +1680,7 @@ static const struct x86_cpu_id intel_idl
+@@ -1646,6 +1688,7 @@ static const struct x86_cpu_id intel_idl
  	X86_MATCH_VFM(INTEL_ATOM_SILVERMONT,	&idle_cpu_byt),
  	X86_MATCH_VFM(INTEL_ATOM_SILVERMONT_MID, &idle_cpu_tangier),
  	X86_MATCH_VFM(INTEL_ATOM_AIRMONT,	&idle_cpu_cht),
@@ -89,7 +89,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	X86_MATCH_VFM(INTEL_IVYBRIDGE,		&idle_cpu_ivb),
  	X86_MATCH_VFM(INTEL_IVYBRIDGE_X,	&idle_cpu_ivt),
  	X86_MATCH_VFM(INTEL_HASWELL,		&idle_cpu_hsw),
-@@ -2183,6 +2226,7 @@ static void __init intel_idle_init_cstat
+@@ -2191,6 +2234,7 @@ static void __init intel_idle_init_cstat
  		break;
  	case INTEL_ATOM_SILVERMONT:
  	case INTEL_ATOM_AIRMONT:

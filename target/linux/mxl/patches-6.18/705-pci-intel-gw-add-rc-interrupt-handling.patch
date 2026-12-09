@@ -81,7 +81,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  	intel_pcie_core_rst_assert(pcie);
  	intel_pcie_device_rst_assert(pcie);
-@@ -381,12 +401,97 @@ static int intel_pcie_rc_init(struct dw_
+@@ -380,12 +400,97 @@ static int intel_pcie_rc_init(struct dw_
  	return intel_pcie_host_setup(pcie);
  }
  

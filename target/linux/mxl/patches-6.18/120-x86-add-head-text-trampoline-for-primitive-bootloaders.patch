@@ -28,7 +28,7 @@ U-Boot's setup_header_default workaround.
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 --- a/arch/x86/Kconfig
 +++ b/arch/x86/Kconfig
-@@ -2119,6 +2119,29 @@ config X86_NEED_RELOCS
+@@ -2120,6 +2120,29 @@ config X86_NEED_RELOCS
  	depends on RANDOMIZE_BASE || (X86_32 && RELOCATABLE)
  	select ARCH_VMLINUX_NEEDS_RELOCS
  
@@ -60,7 +60,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	default "0x200000"
 --- a/arch/x86/kernel/Makefile
 +++ b/arch/x86/kernel/Makefile
-@@ -50,6 +50,7 @@ CFLAGS_irq.o := -I $(src)/../include/asm
+@@ -64,6 +64,7 @@ CFLAGS_irq.o := -I $(src)/../include/asm
  
  obj-y			+= head_$(BITS).o
  obj-y			+= head$(BITS).o

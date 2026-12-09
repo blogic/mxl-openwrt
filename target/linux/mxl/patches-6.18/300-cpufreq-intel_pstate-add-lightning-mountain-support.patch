@@ -18,7 +18,7 @@ Signed-off-by: Martin Schiller <ms@dev.tdt.de>
 
 --- a/drivers/cpufreq/intel_pstate.c
 +++ b/drivers/cpufreq/intel_pstate.c
-@@ -2169,6 +2169,58 @@ static void atom_get_vid(struct cpudata
+@@ -2176,6 +2176,58 @@ static void atom_get_vid(struct cpudata
  	cpudata->vid.turbo = value & 0x7f;
  }
  
@@ -77,7 +77,7 @@ Signed-off-by: Martin Schiller <ms@dev.tdt.de>
  static int core_get_min_pstate(int cpu)
  {
  	u64 value;
-@@ -2703,6 +2755,15 @@ static const struct pstate_funcs airmont
+@@ -2704,6 +2756,15 @@ static const struct pstate_funcs airmont
  	.get_vid = atom_get_vid,
  };
  
@@ -93,7 +93,7 @@ Signed-off-by: Martin Schiller <ms@dev.tdt.de>
  static const struct pstate_funcs knl_funcs = {
  	.get_max = core_get_max_pstate,
  	.get_max_physical = core_get_max_pstate_physical,
-@@ -2729,6 +2790,7 @@ static const struct x86_cpu_id intel_pst
+@@ -2730,6 +2791,7 @@ static const struct x86_cpu_id intel_pst
  	X86_MATCH(INTEL_HASWELL_G,		core_funcs),
  	X86_MATCH(INTEL_BROADWELL_G,		core_funcs),
  	X86_MATCH(INTEL_ATOM_AIRMONT,		airmont_funcs),

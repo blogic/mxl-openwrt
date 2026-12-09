@@ -13,11 +13,9 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  drivers/dma/lgm/lgm-dma.c | 9 ++-------
  1 file changed, 2 insertions(+), 7 deletions(-)
 
-diff --git a/drivers/dma/lgm/lgm-dma.c b/drivers/dma/lgm/lgm-dma.c
-index 8173c3f1075a..a7b9cf30f6ad 100644
 --- a/drivers/dma/lgm/lgm-dma.c
 +++ b/drivers/dma/lgm/lgm-dma.c
-@@ -1164,8 +1164,8 @@ ldma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
+@@ -1164,8 +1164,8 @@ ldma_prep_slave_sg(struct dma_chan *chan
  	struct dw2_desc *hw_ds;
  	struct dw2_desc_sw *ds;
  	struct scatterlist *sg;
@@ -27,7 +25,7 @@ index 8173c3f1075a..a7b9cf30f6ad 100644
  
  	if (!sgl)
  		return NULL;
-@@ -1173,12 +1173,7 @@ ldma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
+@@ -1173,12 +1173,7 @@ ldma_prep_slave_sg(struct dma_chan *chan
  	if (d->ver > DMA_VER22)
  		return ldma_chan_desc_cfg(chan, sgl->dma_address, sglen);
  
@@ -41,6 +39,3 @@ index 8173c3f1075a..a7b9cf30f6ad 100644
  	ds = dma_alloc_desc_resource(num, c);
  	if (!ds)
  		return NULL;
--- 
-2.54.0
-
