@@ -1,0 +1,38 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iw: include the Safe C library headers by their own names
+
+iwlwav.c and stats.c include libsafec/safe_str_lib.h and
+libsafec/safe_mem_lib.h. That directory name belongs to the safec3
+package of the vendor build. The libsafec package of OpenWrt installs
+the headers of the same library into usr/include/safeclib, as the
+library itself does. Include the two headers by their file names, so
+that the include path of the package selects the directory.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/iwlwav.c
++++ b/iwlwav.c
+@@ -41,8 +41,8 @@ typedef int8_t s8;
+ #if defined YOCTO
+ #include <puma_safe_libc.h>
+ #else
+-#include "libsafec/safe_str_lib.h"
+-#include "libsafec/safe_mem_lib.h"
++#include <safe_str_lib.h>
++#include <safe_mem_lib.h>
+ #endif
+ 
+ #define SET_ADDR_LEN 8
+--- a/stats.c
++++ b/stats.c
+@@ -14,8 +14,8 @@
+ #if defined YOCTO
+ #include <puma_safe_libc.h>
+ #else
+-#include "libsafec/safe_str_lib.h"
+-#include "libsafec/safe_mem_lib.h"
++#include <safe_str_lib.h>
++#include <safe_mem_lib.h>
+ #endif
+ 
+ typedef unsigned long long int u64;

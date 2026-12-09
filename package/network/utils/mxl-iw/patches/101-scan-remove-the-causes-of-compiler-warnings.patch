@@ -1,0 +1,211 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iw: scan: remove the causes of compiler warnings
+
+scan.c gives warnings with the flags of the iw Makefile:
+
+- Nine string tables of the HE element printers are declared after
+  statements (-Wdeclaration-after-statement): channel_width in
+  print_he_operation_info(); midamble_txrx_max_nsts,
+  dcm_max_constellation_rx, dcm_max_nss_rx, dcm_max_ru and
+  nominal_packet_padding in print_he_phy_cap_info(); he_min_frag_size,
+  he_trig_frame_mac_pad_duration and he_link_adapt in
+  print_he_mac_cap_info(). Move each table to the start of its block.
+- print_ies() compares the element ID, a uint8_t, with the size of
+  ieprinters, which has 256 entries, so that the comparison is always
+  true (-Wtype-limits). Remove the comparison and make the build fail
+  if the table loses its last entry.
+
+The output of the tool does not change.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/scan.c
++++ b/scan.c
+@@ -1416,15 +1416,15 @@ static void print_he_operation_info(cons
+ 
+ 	if(six_ghz_oper_info)
+ 	{
+-		printf("\t\t\t6 GHz Operation Information:\n");
+-		printf("\t\t\t\tPrimary Channel %u\n", *data);
+-		data++;
+ 		static const char *channel_width[] = {
+ 			[0] = "20 MHz",
+ 			[1] = "40 MHz",
+ 			[2] = "80 MHz",
+ 			[3] = "80+80 or 160 Mhz",
+ 		};
++		printf("\t\t\t6 GHz Operation Information:\n");
++		printf("\t\t\t\tPrimary Channel %u\n", *data);
++		data++;
+ 
+ 		printf("\t\t\t\tControl:\n");
+ 		printf("\t\t\t\t\tChannel Width %s\n", channel_width[get_he_cap(*data, SIX_GHZ_OPERATION_INFO_CHANNEL_WIDTH)]);
+@@ -1588,6 +1588,34 @@ static void print_he_phy_cap_info(const
+ {
+ 	uint8_t cap = 0;
+ 	uint8_t tmp = 0;
++	static const char *midamble_txrx_max_nsts[] = {
++		[0] = "1 space-time stream",
++		[1] = "2 space-time stream",
++		[2] = "3 space-time stream",
++		[3] = "4 space-time stream",
++	};
++	static const char *dcm_max_constellation_rx[] = {
++		[0] = "Set to 0 if DCM is not supported",
++		[1] = "Set to 1 for BPSK",
++		[2] = "Set to 2 for QPSK",
++		[3] = "Set to 3 for 16-QAM",
++	};
++	static const char *dcm_max_nss_rx[] = {
++		[0] = "1 spatial stream",
++		[1] = "2 spatial streams",
++	};
++	static const char *dcm_max_ru[] = {
++		[0] = "242-tone RU",
++		[1] = "484-tone RU",
++		[2] = "996-tone RU",
++		[3] = "2x996-tone RU",
++	};
++	static const char *nominal_packet_padding[] = {
++		[0] = "0 us for all constellations",
++		[1] = "8 us for all constellations",
++		[2] = "16 us for all constellations",
++		[3] = "Reserved",
++	};
+ 
+ #define PRINT_HE_PHY_CAPA(_bit, _str) \
+ 	do { \
+@@ -1623,13 +1651,6 @@ static void print_he_phy_cap_info(const
+ 	}
+ 	/* B7 Reserved */
+ 
+-	static const char *midamble_txrx_max_nsts[] = {
+-		[0] = "1 space-time stream",
+-		[1] = "2 space-time stream",
+-		[2] = "3 space-time stream",
+-		[3] = "4 space-time stream",
+-	};
+-
+ 	/* Byte 2 */
+ 	cap = data[HE_PHYCAP_CAP1_IDX];
+ 	printf("\t\t\t* Punctured Preamble Rx: %u\n", get_he_cap(cap, HE_PHY_CAP1_PUN_PREAM_RX));
+@@ -1651,18 +1672,6 @@ static void print_he_phy_cap_info(const
+ 	PRINT_HE_PHY_CAPA(HE_PHY_CAP2_FULL_BANDWIDTH_UL_MU_MIMO, "* Full Bandwidth UL MU-MIMO");
+ 	PRINT_HE_PHY_CAPA(HE_PHY_CAP2_PARTIAL_BANDWIDTH_UL_MU_MIMO, "* Partial Bandwidth UL MU-MIMO");
+ 
+-	static const char *dcm_max_constellation_rx[] = {
+-		[0] = "Set to 0 if DCM is not supported",
+-		[1] = "Set to 1 for BPSK",
+-		[2] = "Set to 2 for QPSK",
+-		[3] = "Set to 3 for 16-QAM",
+-	};
+-
+-	static const char *dcm_max_nss_rx[] = {
+-		[0] = "1 spatial stream",
+-		[1] = "2 spatial streams",
+-	};
+-
+ 	/* Byte 4 */
+ 	cap = data[HE_PHYCAP_CAP3_IDX];
+ 	printf("\t\t\t* DCM Max Constellation Tx: Reserved for an AP\n");
+@@ -1710,13 +1719,6 @@ static void print_he_phy_cap_info(const
+ 	PRINT_HE_PHY_CAPA(HE_PHY_CAP7_STBC_TX_GREATER_THAN_80MHz, "* STBC Tx > 80 MHz");
+ 	PRINT_HE_PHY_CAPA(HE_PHY_CAP7_STBC_RX_GREATER_THAN_80MHz, "* STBC Rx > 80 MHz");
+ 
+-	static const char *dcm_max_ru[] = {
+-		[0] = "242-tone RU",
+-		[1] = "484-tone RU",
+-		[2] = "996-tone RU",
+-		[3] = "2x996-tone RU",
+-	};
+-
+ 	/* Byte 9 */
+ 	cap = data[HE_PHYCAP_CAP8_IDX];
+ 	PRINT_HE_PHY_CAPA(HE_PHY_CAP8_HE_ER_SU_PPDU_4X_HE_LTF_0_8_US_GI, "* HE ER SU PPDU With 4x HE-LTF And 0.8 u GI");
+@@ -1728,13 +1730,6 @@ static void print_he_phy_cap_info(const
+ 	printf("\t\t\t* DCM Max RU: %s\n", dcm_max_ru[get_he_cap(cap, HE_PHY_CAP8_DCM_MAX_RU)]);
+ 
+ 
+-	static const char *nominal_packet_padding[] = {
+-		[0] = "0 us for all constellations",
+-		[1] = "8 us for all constellations",
+-		[2] = "16 us for all constellations",
+-		[3] = "Reserved",
+-	};
+-
+ 	/* Byte 10 */
+ 	cap = data[HE_PHYCAP_CAP9_IDX];
+ 	PRINT_HE_PHY_CAPA(HE_PHY_CAP9_LONGER_THAN_16_HE_SIGB_OFDM_SYMBOLS_SUPPORT, "* Longer Than 16 HE SIG-B OFDM Symbols Support");
+@@ -1753,6 +1748,24 @@ static void print_he_mac_cap_info(const
+ 	uint8_t is_dynamic_frag_support;
+ 	uint8_t cap = 0;
+ 	uint8_t tmp = 0;
++	static const char *he_min_frag_size[] = {
++		[0] = "No restriction",
++		[1] = "128 bytes",
++		[2] = "256 bytes",
++		[3] = "512 bytes",
++	};
++	static const char *he_trig_frame_mac_pad_duration[] = {
++		[0] = "No additional processing time",
++		[1] = "8 uSec",
++		[2] = "16 uSec",
++		[3] = "Reserved",
++	};
++	static const char *he_link_adapt[] = {
++		[0] = "No Feedback",
++		[1] = "Reserved",
++		[2] = "STA provides only unsolicited HE MFB",
++		[3] = "STA provides HE MFB and unsolicited HE MFB",
++	};
+ 
+ #define PRINT_HE_CAPA(_bit, _str) \
+ 	do { \
+@@ -1779,27 +1792,6 @@ static void print_he_mac_cap_info(const
+ 	printf("\t\t\t* Maximum Number Of Fragmented MSDUs/A-MSDUs Exponent: %s\n", (is_dynamic_frag_support == 0) ?
+ 		"Reserved" : "2^Maximum Number Of Fragmented MSDUs/AMSDUs Exponent");
+ 
+-	static const char *he_min_frag_size[] = {
+-		[0] = "No restriction",
+-		[1] = "128 bytes",
+-		[2] = "256 bytes",
+-		[3] = "512 bytes",
+-	};
+-
+-	static const char *he_trig_frame_mac_pad_duration[] = {
+-		[0] = "No additional processing time",
+-		[1] = "8 uSec",
+-		[2] = "16 uSec",
+-		[3] = "Reserved",
+-	};
+-
+-	static const char *he_link_adapt[] = {
+-		[0] = "No Feedback",
+-		[1] = "Reserved",
+-		[2] = "STA provides only unsolicited HE MFB",
+-		[3] = "STA provides HE MFB and unsolicited HE MFB",
+-	};
+-
+ 	/* Byte 2 */
+ 	cap = data[HE_MACCAP_CAP1_IDX];
+ 	printf("\t\t\t* Minimum Fragment Size: %s\n", he_min_frag_size[get_he_cap(cap, HE_MAC_CAP1_MINIMUM_FRAGMENT_SIZE)]);
+@@ -2490,6 +2482,9 @@ static const struct ie_print ieprinters[
+ 	[255] = { "Extended Tag", print_ext_tag, 0, 255, BIT(PRINT_SCAN), },
+ };
+ 
++_Static_assert(ARRAY_SIZE(ieprinters) > UINT8_MAX,
++	       "ieprinters must have an entry for each element ID");
++
+ static void print_wifi_wpa(const uint8_t type, uint8_t len, const uint8_t *data,
+ 			   const struct print_ies_data *ie_buffer)
+ {
+@@ -3064,8 +3059,7 @@ void print_ies(unsigned char *ie, int ie
+ 		return;
+ 
+ 	while (ielen >= 2 && ielen - 2 >= ie[1]) {
+-		if (ie[0] < ARRAY_SIZE(ieprinters) &&
+-		    ieprinters[ie[0]].name &&
++		if (ieprinters[ie[0]].name &&
+ 		    ieprinters[ie[0]].flags & BIT(ptype) &&
+ 			    ie[1] > 0) {
+ 			print_ie(&ieprinters[ie[0]],
