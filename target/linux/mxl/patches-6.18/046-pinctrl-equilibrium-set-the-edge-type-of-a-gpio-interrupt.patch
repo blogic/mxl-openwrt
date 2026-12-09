@@ -1,0 +1,28 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] pinctrl: equilibrium: set the edge type of a GPIO interrupt
+
+eqbr_irq_type_cfg() writes the trigger type into GPIO_EXINTCR1, the
+register that selects one edge or both edges. For an edge interrupt the
+trigger type is 0, so the pin is set to a single edge, and an interrupt
+of type IRQ_TYPE_EDGE_BOTH fires on the rising edge only.
+
+The SFP driver requests both edges for the LOS pin. With an optical
+module the pin is high at probe and falls when the signal arrives; the
+falling edge is lost and the link stays down.
+
+Write the edge type into GPIO_EXINTCR1.
+
+Fixes: 1948d5c51dba ("pinctrl: Add pinmux & GPIO controller driver for a new SoC")
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/pinctrl/pinctrl-equilibrium.c
++++ b/drivers/pinctrl/pinctrl-equilibrium.c
+@@ -92,7 +92,7 @@ static int eqbr_irq_type_cfg(struct gpio
+ 
+ 	raw_spin_lock_irqsave(&gctrl->lock, flags);
+ 	eqbr_cfg_bit(gctrl->membase + GPIO_IRNCFG, offset, type->trig_type);
+-	eqbr_cfg_bit(gctrl->membase + GPIO_EXINTCR1, offset, type->trig_type);
++	eqbr_cfg_bit(gctrl->membase + GPIO_EXINTCR1, offset, type->edge_type);
+ 	eqbr_cfg_bit(gctrl->membase + GPIO_EXINTCR0, offset, type->logic_type);
+ 	raw_spin_unlock_irqrestore(&gctrl->lock, flags);
+ 
