@@ -1,0 +1,6 @@
+#!/bin/sh
+
+[ "${ACTION}" = "add" ] && {
+	[ -f /etc/config/wireless ] || touch /etc/config/wireless
+	ucode /lib/wifi/iwlwav.uc | uci -q batch
+}
