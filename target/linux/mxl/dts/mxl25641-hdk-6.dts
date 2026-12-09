@@ -10,6 +10,7 @@
 #include "urx641.dtsi"
 #include "lightning_mountain-datapath.dtsi"
 #include "mxl25641-hdk-6.dtsi"
+#include "mxl25641-hdk-6-thermal.dtsi"
 
 / {
 	compatible = "mxl,mxl25641-hdk-6", "mxl,urx641", "mxl,lgm", "intel,lgm";

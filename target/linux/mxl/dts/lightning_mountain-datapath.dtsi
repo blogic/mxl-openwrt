@@ -117,6 +117,23 @@
 		intel,epu-syscon = <&epu>;
 	};
 
+	pvt: pvt@e0680000 {
+		compatible = "moortec,mr75203";
+		reg = <0xe0680000 0x80>,
+		      <0xe0680080 0x180>,
+		      <0xe0680200 0x200>,
+		      <0xe0680400 0xc00>;
+		reg-names = "common", "ts", "pd", "vm";
+		intel,vm-map = [01 03 04 ff ff];
+		moortec,vm-active-channels = /bits/ 8 <0x01 0x01 0x01 0x00 0x00>;
+		moortec,ts-coeff-g = <59700>;
+		moortec,ts-coeff-h = <204400>;
+		moortec,ts-coeff-j = <(-160)>;
+		clocks = <&cgu0 LGM_CLK_OSC>;
+		resets = <&rcu0 0x40 7>;
+		#thermal-sensor-cells = <1>;
+	};
+
 	dma2tx: dma@e7000000 {
 		compatible = "intel,lgm-dma2tx";
 		reg = <0xe7000000 0x1000>;

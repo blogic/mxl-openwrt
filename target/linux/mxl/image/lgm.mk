@@ -10,6 +10,7 @@ define Device/mxl_mxl25641-hdk-6
   DEVICE_PACKAGES := \
 	kmod-gre \
 	kmod-gre6 \
+	kmod-hwmon-mr75203 \
 	kmod-ip6-tunnel \
 	kmod-ipip \
 	kmod-mxl-directconnect-dp \

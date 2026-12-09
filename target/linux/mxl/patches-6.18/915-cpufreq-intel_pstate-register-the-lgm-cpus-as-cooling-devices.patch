@@ -1,0 +1,107 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] cpufreq: intel_pstate: register the LGM CPUs as cooling
+ devices
+
+The thermal zones of the Lightning Mountain boards name the CPUs as
+cooling devices of the passive trip points. The cpufreq core registers
+a policy as cooling device if the driver sets CPUFREQ_IS_COOLING_DEV,
+and the cpufreq cooling code takes its states from the frequency table
+of the policy. intel_pstate sets neither.
+
+Set the flag in both drivers and give a policy on Lightning Mountain a
+frequency table that runs from the lowest P-state to the highest one in
+steps of two, because lgm_get_val() uses the even P-states only. A CPU
+node without #cooling-cells does not become a cooling device.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/cpufreq/intel_pstate.c
++++ b/drivers/cpufreq/intel_pstate.c
+@@ -2176,6 +2176,8 @@ static void atom_get_vid(struct cpudata
+ 	cpudata->vid.turbo = value & 0x7f;
+ }
+ 
++#define LGM_PSTATE_STEP	2
++
+ static int lgm_get_max_pstate(int not_used)
+ {
+ 	/* The Lightning Mountain hardware seems to be designed to run up to
+@@ -3124,6 +3126,38 @@ static void intel_pstate_cpu_exit(struct
+ 	pr_debug("CPU %d exiting\n", policy->cpu);
+ 
+ 	policy->fast_switch_possible = false;
++
++	kfree(policy->freq_table);
++	policy->freq_table = NULL;
++}
++
++static int lgm_freq_table_init(struct cpufreq_policy *policy,
++			       struct cpudata *cpu)
++{
++	struct cpufreq_frequency_table *table;
++	int min_pstate = cpu->pstate.min_pstate;
++	int max_pstate = policy->cpuinfo.max_freq / cpu->pstate.scaling;
++	int count, i;
++
++	if (max_pstate < min_pstate)
++		return -EINVAL;
++
++	count = (max_pstate - min_pstate) / LGM_PSTATE_STEP + 1;
++
++	table = kcalloc(count + 1, sizeof(*table), GFP_KERNEL);
++	if (!table)
++		return -ENOMEM;
++
++	for (i = 0; i < count; i++) {
++		table[i].driver_data = i;
++		table[i].frequency = (min_pstate + i * LGM_PSTATE_STEP) *
++				     cpu->pstate.scaling;
++	}
++	table[count].frequency = CPUFREQ_TABLE_END;
++
++	policy->freq_table = table;
++
++	return 0;
+ }
+ 
+ static int __intel_pstate_cpu_init(struct cpufreq_policy *policy)
+@@ -3148,6 +3182,12 @@ static int __intel_pstate_cpu_init(struc
+ 	policy->min = policy->cpuinfo.min_freq;
+ 	policy->max = policy->cpuinfo.max_freq;
+ 
++	if (boot_cpu_data.x86_vfm == INTEL_ATOM_AIRMONT_NP) {
++		rc = lgm_freq_table_init(policy, cpu);
++		if (rc)
++			return rc;
++	}
++
+ 	intel_pstate_init_acpi_perf_limits(policy);
+ 
+ 	policy->fast_switch_possible = true;
+@@ -3179,7 +3219,7 @@ static int intel_pstate_cpu_init(struct
+ }
+ 
+ static struct cpufreq_driver intel_pstate = {
+-	.flags		= CPUFREQ_CONST_LOOPS,
++	.flags		= CPUFREQ_CONST_LOOPS | CPUFREQ_IS_COOLING_DEV,
+ 	.verify		= intel_pstate_verify_policy,
+ 	.setpolicy	= intel_pstate_set_policy,
+ 	.suspend	= intel_pstate_suspend,
+@@ -3455,6 +3495,8 @@ free_req:
+ 	kfree(req);
+ pstate_exit:
+ 	intel_pstate_exit_perf_limits(policy);
++	kfree(policy->freq_table);
++	policy->freq_table = NULL;
+ 
+ 	return ret;
+ }
+@@ -3494,7 +3536,7 @@ static int intel_cpufreq_suspend(struct
+ }
+ 
+ static struct cpufreq_driver intel_cpufreq = {
+-	.flags		= CPUFREQ_CONST_LOOPS,
++	.flags		= CPUFREQ_CONST_LOOPS | CPUFREQ_IS_COOLING_DEV,
+ 	.verify		= intel_cpufreq_verify_policy,
+ 	.target		= intel_cpufreq_target,
+ 	.fast_switch	= intel_cpufreq_fast_switch,

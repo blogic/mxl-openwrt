@@ -119,3 +119,20 @@ endef
 
 $(eval $(call KernelPackage,sched-act-colmark))
 
+define KernelPackage/hwmon-mr75203
+  SUBMENU:=$(HWMON_MENU)
+  TITLE:=Moortec MR75203 PVT controller
+  DEPENDS:=@TARGET_mxl +kmod-hwmon-core
+  KCONFIG:=CONFIG_SENSORS_MR75203
+  FILES:=$(LINUX_DIR)/drivers/hwmon/mr75203.ko
+  AUTOLOAD:=$(call AutoProbe,mr75203)
+endef
+
+define KernelPackage/hwmon-mr75203/description
+  Driver of the Moortec MR75203 PVT controller. The MaxLinear Lightning
+  Mountain (LGM) SoC family uses it to measure the temperature of the
+  CPU cores and of the SoC.
+endef
+
+$(eval $(call KernelPackage,hwmon-mr75203))
+
