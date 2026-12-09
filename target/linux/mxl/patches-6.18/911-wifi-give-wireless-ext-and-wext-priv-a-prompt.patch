@@ -1,0 +1,31 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] wifi: give WIRELESS_EXT and WEXT_PRIV a prompt
+
+WIRELESS_EXT and WEXT_PRIV have no prompt, so they are set only when a
+driver of the kernel tree selects them. The MaxLinear WLAN driver is
+built out of tree with its own cfg80211 and mac80211, and both use the
+wireless extensions core of the kernel. With a prompt the two symbols
+can be enabled on their own.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/net/wireless/Kconfig
++++ b/net/wireless/Kconfig
+@@ -1,6 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ config WIRELESS_EXT
+-	bool
++	bool "Wireless extensions"
+ 
+ config WEXT_CORE
+ 	def_bool y
+@@ -12,7 +12,8 @@ config WEXT_PROC
+ 	depends on WEXT_CORE
+ 
+ config WEXT_PRIV
+-	bool
++	bool "Wireless extensions private ioctls"
++	depends on WEXT_CORE
+ 
+ config CFG80211
+ 	tristate "cfg80211 - wireless configuration API"

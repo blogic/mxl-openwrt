@@ -1,0 +1,23 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] init: give SYSTEM_DATA_VERIFICATION a prompt
+
+SYSTEM_DATA_VERIFICATION has no prompt, so verify_pkcs7_signature() is
+built and exported only when a feature of the kernel tree selects the
+symbol. The cfg80211 of the MaxLinear WLAN driver is built out of tree
+and checks the signature of its regulatory database with that function,
+as it does on the MaxLinear kernel. With a prompt the symbol can be
+enabled on its own.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -2089,7 +2089,7 @@ config DEBUG_PERF_USE_VMALLOC
+ endmenu
+ 
+ config SYSTEM_DATA_VERIFICATION
+-	def_bool n
++	bool "System data verification"
+ 	select SYSTEM_TRUSTED_KEYRING
+ 	select KEYS
+ 	select CRYPTO
