@@ -1,0 +1,124 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: vpn: build the IPsec offload only with CONFIG_XFRM_OFFLOAD
+
+The driver has two tasks. It loads the firmware of the ARC EM6 core and
+tells it which UMT counters it must send to a DirectConnect or DOCSIS
+device, and it offloads IPsec states to the firmware.
+
+The MaxLinear kernel selects INET_ESP_OFFLOAD for the driver. The
+driver is now built out of the kernel tree, and the kernel of the
+target has no xfrm code unless an IPsec package enables it. Without
+CONFIG_XFRM the kernel has no xfrm_input_state(), and secpath_set(),
+xfrm_state_lookup_byspi() and xfrm_state_mtu() are not in the image.
+
+Build the state functions, the offload test, the receive and the
+transmit function of the datapath and vpn_eip197.c only with
+CONFIG_XFRM_OFFLOAD, and register them only then. Without the symbol
+the driver still loads the firmware, makes the connection to the
+datapath and handles the UMT counter requests.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/vpn/Makefile
++++ b/drivers/net/datapath/vpn/Makefile
+@@ -1,4 +1,5 @@
+-mxl_vpn-objs := vpn_dev.o vpn_eip197.o
++mxl_vpn-objs := vpn_dev.o
++mxl_vpn-$(CONFIG_XFRM_OFFLOAD) += vpn_eip197.o
+ mxl_vpn-$(CONFIG_DEBUG_FS) += vpn_debugfs.o
+ 
+ obj-$(CONFIG_MXL_VPN)	+= mxl_vpn.o
+--- a/drivers/net/datapath/vpn/vpn_dev.c
++++ b/drivers/net/datapath/vpn/vpn_dev.c
+@@ -280,6 +280,7 @@ static void update_tunnel_flag(struct vp
+ 	}
+ }
+ 
++#ifdef CONFIG_XFRM_OFFLOAD
+ static void vpn_config_lookup(struct vpn_data *priv)
+ {
+ 	struct dp_queue_map_set cfg = {0};
+@@ -294,6 +295,7 @@ static void vpn_config_lookup(struct vpn
+ 
+ 	dp_queue_map_set(&cfg, 0);
+ }
++#endif
+ 
+ /*!
+  *@brief Look for an existing tunnel info from SPI
+@@ -580,6 +582,7 @@ static int vpn_delete_session(struct dev
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_XFRM_OFFLOAD
+ /* construct ipsec connection from xfrm param */
+ static int vpn_add_sa(struct vpn_data *priv, struct xfrm_state *x,
+ 		      int tunnel_id, int dir)
+@@ -900,6 +903,7 @@ static void skb_len_manipulate(struct vp
+ 
+ 	skb->len = mtu;
+ }
++#endif
+ 
+ /* Map protocol to 4-bit enum */
+ static u8 vpn_map_next_header(u8 proto)
+@@ -926,6 +930,7 @@ static u8 vpn_map_next_header(u8 proto)
+ 	return ESP_NH_MAX;
+ }
+ 
++#ifdef CONFIG_XFRM_OFFLOAD
+ static bool vpn_is_transport_proto_supported(struct vpn_data *priv,
+ 					     struct sk_buff *skb)
+ {
+@@ -998,6 +1003,7 @@ static bool vpn_xfrm_offload_ok(struct s
+ 
+ 	return true;
+ }
++#endif
+ 
+ static int vpn_proto_to_next_header(struct device *dev, u8 proto,
+ 				    u8 *next_header)
+@@ -1037,6 +1043,7 @@ static u32 phys_to_vpn_cqm(void *paddr)
+ 	return ((u64)paddr & mask) | tag;
+ }
+ 
++#ifdef CONFIG_XFRM_OFFLOAD
+ static int get_ip_hdr_size(struct sk_buff *skb, u32 offset)
+ {
+ 	struct iphdr *iph, _iph;
+@@ -1608,9 +1615,12 @@ static int vpn_dp_tx_fn(struct sk_buff *
+ 
+ 	return DP_TX_FN_CONSUMED;
+ }
++#endif
+ 
+ static dp_cb_t vpn_dp_cb = {
++#ifdef CONFIG_XFRM_OFFLOAD
+ 	.rx_fn = vpn_dp_rx_fn,
++#endif
+ };
+ 
+ static int vpn_init_netdev(struct vpn_data *priv)
+@@ -1672,7 +1682,9 @@ static int vpn_init_netdev(struct vpn_da
+ 		goto error;
+ 	}
+ 
++#ifdef CONFIG_XFRM_OFFLOAD
+ 	dp_register_tx(DP_TX_VPNA, vpn_dp_tx_fn, priv);
++#endif
+ 
+ 	/* pass igp/egp port info to fw */
+ 	priv->genconf->dc_deq_base = phys_to_vpn_cqm(conn->egp[0].egp_paddr);
+@@ -2142,10 +2154,12 @@ static int vpn_probe(struct platform_dev
+ 	priv->ops.add_session = vpn_add_session;
+ 	priv->ops.update_session = vpn_update_session;
+ 	priv->ops.delete_session = vpn_delete_session;
++#ifdef CONFIG_XFRM_OFFLOAD
+ 	priv->ops.add_xfrm_sa = vpn_add_xfrm_sa;
+ 	priv->ops.delete_xfrm_sa = vpn_delete_xfrm_sa;
+ 	priv->ops.xfrm_offload_ok = vpn_xfrm_offload_ok;
+ 	priv->ops.state_advance_esn = vpn_state_advance_esn;
++#endif
+ 	priv->ops.proto_to_next_header = vpn_proto_to_next_header;
+ 
+ 	dp_register_ops(0, DP_OPS_VPN, (void *)&priv->ops);

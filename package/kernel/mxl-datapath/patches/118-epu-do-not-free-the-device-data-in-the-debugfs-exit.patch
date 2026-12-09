@@ -1,0 +1,22 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] epu: do not free the device data in the debugfs exit
+
+epu_pd_debugfs_exit() runs when a debugfs file cannot be created. It
+calls kfree() on the device data, which probe allocated with
+devm_kzalloc(), and then writes to the freed memory. The device core
+frees the data a second time when probe returns the error.
+
+Remove the kfree().
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/platform/x86/mxl_epu.c
++++ b/drivers/platform/x86/mxl_epu.c
+@@ -304,7 +304,6 @@ DEFINE_SHOW_ATTRIBUTE(opc_res_vft_info);
+ static void epu_pd_debugfs_exit(struct epu_device *edev)
+ {
+ 	debugfs_remove_recursive(edev->debugfs_dir);
+-	kfree(edev);
+ 	edev->debugfs_dir = NULL;
+ }
+ 

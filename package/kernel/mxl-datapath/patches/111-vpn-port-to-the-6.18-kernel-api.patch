@@ -1,0 +1,107 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: vpn: port to the 6.18 kernel API
+
+- The remove callback of a platform driver returns void.
+- of_platform.h no longer pulls in the headers the driver needs.
+  Include of.h, platform_device.h and property.h, and read the match
+  data with device_get_match_data().
+- SHA1_DIGEST_SIZE is in crypto/sha1.h.
+- The offload state of an xfrm state has a direction field. The flags
+  field no longer holds XFRM_OFFLOAD_INBOUND, so the test of that flag
+  made every state an outbound one. Test xso.dir, also in the unit
+  test code of the debugfs file.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/vpn/vpn_debugfs.c
++++ b/drivers/net/datapath/vpn/vpn_debugfs.c
+@@ -417,9 +417,9 @@ static int vpn_test_add_sa(struct vpn_da
+ 
+ 		/* odd tunnel as inbound, even tunnel as outbound */
+ 		if (i % 2)
+-			x.xso.flags = XFRM_OFFLOAD_INBOUND;
++			x.xso.dir = XFRM_DEV_OFFLOAD_IN;
+ 		else
+-			x.xso.flags = 0;
++			x.xso.dir = XFRM_DEV_OFFLOAD_OUT;
+ 
+ 		vpn_add_xfrm_sa(&x);
+ 	}
+@@ -456,9 +456,9 @@ static int vpn_test_delete_sa(struct vpn
+ 
+ 		/* odd tunnel as inbound, even tunnel as outbound */
+ 		if (i % 2)
+-			x.xso.flags = XFRM_OFFLOAD_INBOUND;
++			x.xso.dir = XFRM_DEV_OFFLOAD_IN;
+ 		else
+-			x.xso.flags = 0;
++			x.xso.dir = XFRM_DEV_OFFLOAD_OUT;
+ 
+ 		vpn_delete_xfrm_sa(&x);
+ 	}
+--- a/drivers/net/datapath/vpn/vpn_dev.c
++++ b/drivers/net/datapath/vpn/vpn_dev.c
+@@ -28,7 +28,9 @@
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/netdevice.h>
+-#include <linux/of_platform.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <net/xfrm.h>
+@@ -811,7 +813,7 @@ int vpn_add_xfrm_sa(struct xfrm_state *x
+ 
+ 	spin_lock_bh(&priv->lock);
+ 
+-	if (x->xso.flags & XFRM_OFFLOAD_INBOUND)
++	if (x->xso.dir == XFRM_DEV_OFFLOAD_IN)
+ 		dir = VPN_DIRECTION_IN;
+ 	else
+ 		dir = VPN_DIRECTION_OUT;
+@@ -852,7 +854,7 @@ void vpn_delete_xfrm_sa(struct xfrm_stat
+ 
+ 	spin_lock_bh(&priv->lock);
+ 
+-	if (x->xso.flags & XFRM_OFFLOAD_INBOUND)
++	if (x->xso.dir == XFRM_DEV_OFFLOAD_IN)
+ 		dir = VPN_DIRECTION_IN;
+ 	else
+ 		dir = VPN_DIRECTION_OUT;
+@@ -2028,7 +2030,7 @@ static int vpn_probe(struct platform_dev
+ 		return -ENOMEM;
+ 	
+ 	priv->ext_id = MXL_SKB_EXT_INVALID;
+-	priv->soc_data = of_device_get_match_data(&pdev->dev);
++	priv->soc_data = device_get_match_data(&pdev->dev);
+ 	if (!priv->soc_data) {
+ 		dev_err(&pdev->dev, "Failed to find soc data!\n");
+ 		return -ENODEV;
+@@ -2157,14 +2159,12 @@ exit:
+ 	return ret;
+ }
+ 
+-static int vpn_remove(struct platform_device *pdev)
++static void vpn_remove(struct platform_device *pdev)
+ {
+ 	struct vpn_data *priv;
+ 
+ 	priv = platform_get_drvdata(pdev);
+ 	vpn_cleanup(priv);
+-
+-	return 0;
+ }
+ 
+ static const struct vpn_soc_data lgm_a_soc_data = {
+--- a/drivers/net/datapath/vpn/vpn_eip197.c
++++ b/drivers/net/datapath/vpn/vpn_eip197.c
+@@ -21,6 +21,7 @@
+ #include <crypto/hmac.h>
+ #include <crypto/aes.h>
+ #include <crypto/md5.h>
++#include <crypto/sha1.h>
+ #include <crypto/sha2.h>
+ 
+ #include "vpn.h"

@@ -1,0 +1,171 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: datapath: give the xfrm state callbacks the 6.18 arguments
+
+The xdo_dev_state_add() callback of struct xfrmdev_ops takes the
+network device, the state and the netlink extended ack in 6.18, and
+xdo_dev_state_delete() takes the network device and the state. The
+Ethernet driver puts dp_xdo_dev_state_add() and
+dp_xdo_dev_state_delete() into its xfrmdev_ops, so it does not build
+on a kernel with CONFIG_XFRM_OFFLOAD.
+
+Give the two functions, the two function pointers behind them and the
+add_xfrm_sa() and delete_xfrm_sa() operations of struct mxl_vpn_ops the
+arguments of 6.18. The datapath manager copies the two VPN operations
+into the xfrmdev_ops of a network device through an untyped pointer,
+so their arguments must be those of the kernel callbacks. The VPN
+driver does not use the new arguments.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/dpm/datapath_api_fn.c
++++ b/drivers/net/datapath/dpm/datapath_api_fn.c
+@@ -287,10 +287,12 @@ EXPORT_SYMBOL(dp_ndo_get_phys_port_name_
+ int (*dp_dev_update_toe_fn)(struct net_device *dev) = NULL;
+ EXPORT_SYMBOL(dp_dev_update_toe_fn);
+ 
+-int (*dp_xdo_dev_state_add_fn)(struct xfrm_state *x) = NULL;
++int (*dp_xdo_dev_state_add_fn)(struct net_device *dev, struct xfrm_state *x,
++			       struct netlink_ext_ack *extack) = NULL;
+ EXPORT_SYMBOL(dp_xdo_dev_state_add_fn);
+ 
+-void (*dp_xdo_dev_state_delete_fn)(struct xfrm_state *x) = NULL;
++void (*dp_xdo_dev_state_delete_fn)(struct net_device *dev,
++				   struct xfrm_state *x) = NULL;
+ EXPORT_SYMBOL(dp_xdo_dev_state_delete_fn);
+ 
+ bool (*dp_xdo_dev_offload_ok_fn)(struct sk_buff *skb,
+@@ -1232,18 +1234,19 @@ int dp_dev_update_toe(struct net_device
+ EXPORT_SYMBOL(dp_dev_update_toe);
+ 
+ /* xfrm callback */
+-int dp_xdo_dev_state_add(struct xfrm_state *x)
++int dp_xdo_dev_state_add(struct net_device *dev, struct xfrm_state *x,
++			 struct netlink_ext_ack *extack)
+ {
+ 	if (dp_xdo_dev_state_add_fn)
+-		return dp_xdo_dev_state_add_fn(x);
++		return dp_xdo_dev_state_add_fn(dev, x, extack);
+ 	return -1;
+ }
+ EXPORT_SYMBOL(dp_xdo_dev_state_add);
+ 
+-void dp_xdo_dev_state_delete(struct xfrm_state *x)
++void dp_xdo_dev_state_delete(struct net_device *dev, struct xfrm_state *x)
+ {
+ 	if (dp_xdo_dev_state_delete_fn)
+-		dp_xdo_dev_state_delete_fn(x);
++		dp_xdo_dev_state_delete_fn(dev, x);
+ }
+ EXPORT_SYMBOL(dp_xdo_dev_state_delete);
+ 
+--- a/drivers/net/datapath/vpn/vpn.h
++++ b/drivers/net/datapath/vpn/vpn.h
+@@ -163,8 +163,9 @@ struct vpn_sa_params {
+ };
+ 
+ int vpn_init_debugfs(struct vpn_data *priv);
+-int vpn_add_xfrm_sa(struct xfrm_state *x);
+-void vpn_delete_xfrm_sa(struct xfrm_state *x);
++int vpn_add_xfrm_sa(struct net_device *dev, struct xfrm_state *x,
++		    struct netlink_ext_ack *extack);
++void vpn_delete_xfrm_sa(struct net_device *dev, struct xfrm_state *x);
+ void *vpn_eip197_create_sa(struct vpn_data *priv,
+ 			   struct vpn_sa_params *params);
+ void vpn_eip197_delete_sa(struct vpn_data *priv, void *ctx);
+--- a/drivers/net/datapath/vpn/vpn_debugfs.c
++++ b/drivers/net/datapath/vpn/vpn_debugfs.c
+@@ -421,7 +421,7 @@ static int vpn_test_add_sa(struct vpn_da
+ 		else
+ 			x.xso.dir = XFRM_DEV_OFFLOAD_OUT;
+ 
+-		vpn_add_xfrm_sa(&x);
++		vpn_add_xfrm_sa(netdev, &x, NULL);
+ 	}
+ 
+ 	devm_kfree(priv->dev, netdev);
+@@ -460,7 +460,7 @@ static int vpn_test_delete_sa(struct vpn
+ 		else
+ 			x.xso.dir = XFRM_DEV_OFFLOAD_OUT;
+ 
+-		vpn_delete_xfrm_sa(&x);
++		vpn_delete_xfrm_sa(netdev, &x);
+ 	}
+ 
+ 	devm_kfree(priv->dev, netdev);
+--- a/drivers/net/datapath/vpn/vpn_dev.c
++++ b/drivers/net/datapath/vpn/vpn_dev.c
+@@ -799,7 +799,8 @@ static int vpn_find_free_tunnel(struct v
+ 	return -ENOMEM;
+ }
+ 
+-int vpn_add_xfrm_sa(struct xfrm_state *x)
++int vpn_add_xfrm_sa(struct net_device *dev, struct xfrm_state *x,
++		    struct netlink_ext_ack *extack)
+ {
+ 	struct mxl_vpn_ops *vpn = dp_get_vpn_ops(0);
+ 	struct vpn_data *priv;
+@@ -840,7 +841,7 @@ exit:
+ 	return ret;
+ }
+ 
+-void vpn_delete_xfrm_sa(struct xfrm_state *x)
++void vpn_delete_xfrm_sa(struct net_device *dev, struct xfrm_state *x)
+ {
+ 	struct mxl_vpn_ops *vpn = dp_get_vpn_ops(0);
+ 	struct vpn_data *priv;
+--- a/include/net/datapath_api.h
++++ b/include/net/datapath_api.h
+@@ -3392,8 +3392,9 @@ int dp_dev_update_toe(struct net_device
+ 
+ /* xfrm callback */
+ struct xfrm_state;
+-int dp_xdo_dev_state_add(struct xfrm_state *x);
+-void dp_xdo_dev_state_delete(struct xfrm_state *x);
++int dp_xdo_dev_state_add(struct net_device *dev, struct xfrm_state *x,
++			 struct netlink_ext_ack *extack);
++void dp_xdo_dev_state_delete(struct net_device *dev, struct xfrm_state *x);
+ bool dp_xdo_dev_offload_ok(struct sk_buff *skb, struct xfrm_state *x);
+ void dp_xdo_dev_state_advance_esn(struct xfrm_state *x);
+ 
+--- a/include/net/datapath_api_fn.h
++++ b/include/net/datapath_api_fn.h
+@@ -168,8 +168,11 @@ extern int (*dp_ndo_get_phys_port_name_f
+ extern int (*dp_dev_update_toe_fn)(struct net_device *dev);
+ 
+ /* xfrm callback */
+-extern int (*dp_xdo_dev_state_add_fn)(struct xfrm_state *x);
+-extern void (*dp_xdo_dev_state_delete_fn)(struct xfrm_state *x);
++extern int (*dp_xdo_dev_state_add_fn)(struct net_device *dev,
++				      struct xfrm_state *x,
++				      struct netlink_ext_ack *extack);
++extern void (*dp_xdo_dev_state_delete_fn)(struct net_device *dev,
++					  struct xfrm_state *x);
+ extern bool (*dp_xdo_dev_offload_ok_fn)(struct sk_buff *skb,
+ 	     struct xfrm_state *x);
+ extern void (*dp_xdo_dev_state_advance_esn_fn)(struct xfrm_state *x);
+--- a/include/net/datapath_api_vpn.h
++++ b/include/net/datapath_api_vpn.h
+@@ -157,17 +157,21 @@ struct mxl_vpn_ops {
+ 
+ 	/*!
+ 	 *@brief Add xfrm state
++	 *@param[in] dev: netdev of the offload
+ 	 *@param[in] x: xfrm state
++	 *@param[out] extack: netlink extended ack
+ 	 *@return Returns 0 on succeed
+ 	 */
+-	int (*add_xfrm_sa)(struct xfrm_state *x);
++	int (*add_xfrm_sa)(struct net_device *dev, struct xfrm_state *x,
++			   struct netlink_ext_ack *extack);
+ 
+ 	/*!
+ 	 *@brief Delete xfrm state
++	 *@param[in] dev: netdev of the offload
+ 	 *@param[in] x: xfrm state
+ 	 *@return void
+ 	 */
+-	void (*delete_xfrm_sa)(struct xfrm_state *x);
++	void (*delete_xfrm_sa)(struct net_device *dev, struct xfrm_state *x);
+ 
+ 	/*!
+ 	 *@brief xfrm offload precheck

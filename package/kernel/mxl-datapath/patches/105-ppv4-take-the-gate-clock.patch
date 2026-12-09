@@ -1,0 +1,48 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ppv4: take a fifth clock and check the clock count
+
+The PPv4 block needs its gate clock in addition to the four PLL
+outputs. With the clock driver in control of all gates, the gate is
+switched off as unused if the node does not name it, and the first
+access to the microcontroller memory then hangs the bus. Raise
+PP_MAX_CLKS to 5, reject more clock names than pp_clocks[] holds, and
+set hw_clk also when the array is not full.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/ppv4/pp-dev/pp_dev.c
++++ b/drivers/net/ppv4/pp-dev/pp_dev.c
+@@ -200,7 +200,7 @@ static int init_clocks(struct pp_dev_pri
+ 
+ 	for (i = 0; i < ARRAY_SIZE(priv->dts_cfg.pp_clocks); i++) {
+ 		if (!priv->dts_cfg.pp_clocks[i])
+-			return 0;
++			break;
+ 
+ 		clock_name = priv->dts_cfg.pp_clocks[i];
+ 		clk = devm_clk_get(dev, clock_name);
+--- a/drivers/net/ppv4/pp-dev/pp_dev.h
++++ b/drivers/net/ppv4/pp-dev/pp_dev.h
+@@ -37,7 +37,7 @@
+ #include "rx_dma.h"
+ #include "uc.h"
+ 
+-#define PP_MAX_CLKS     4
++#define PP_MAX_CLKS     5
+ 
+ struct pp_ext_clk {
+ 	bool       valid;
+--- a/drivers/net/ppv4/pp-dev/pp_dts.c
++++ b/drivers/net/ppv4/pp-dev/pp_dts.c
+@@ -1064,6 +1064,11 @@ static s32 dts_get_clocks(struct platfor
+ 	}
+ 
+ 	num_clks = ret;
++	if (num_clks > ARRAY_SIZE(cfg->pp_clocks)) {
++		dev_err(&p->dev, "too many PP clocks: %d\n", num_clks);
++		return -EINVAL;
++	}
++
+ 	for (i = 0; i < num_clks; i++) {
+ 		ret = of_property_read_string_index(p->dev.of_node,
+ 			"clock-names", i, &cfg->pp_clocks[i]);

@@ -1,0 +1,24 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] phy: mxl: wan-xpcs: name the debugfs directory after the device
+
+The driver created its debugfs directory at the debugfs root with the
+name of the device tree node. The node is called phy, and since the
+generic PHY core has its own debugfs directory of that name, the
+creation fails and the probe returns -EINVAL. Use the device name,
+which is unique.
+
+Vendor issue K52.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/phy/intel/phy-wan-xpcs.c
++++ b/drivers/phy/intel/phy-wan-xpcs.c
+@@ -252,7 +252,7 @@ static int wan_xpcs_phy_debugfs_init(str
+ {
+ 	char wan_xpcs_dir[64] = {0};
+ 
+-	strscpy(wan_xpcs_dir, priv->dev->of_node->name, sizeof(wan_xpcs_dir));
++	strscpy(wan_xpcs_dir, dev_name(priv->dev), sizeof(wan_xpcs_dir));
+ 	priv->debugfs = debugfs_create_dir(wan_xpcs_dir, NULL);
+ 
+ 	if (IS_ERR_OR_NULL(priv->debugfs))

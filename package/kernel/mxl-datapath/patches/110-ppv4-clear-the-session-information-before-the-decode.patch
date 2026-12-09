@@ -1,0 +1,34 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ppv4: clear the session information before the decode
+
+pp_si_decode() fills a struct pp_si from the session information of the
+hardware. A session without a DPU region has SI_INVALID_DPU_START, and
+__pp_si_dpu_decode() then returns and leaves dpu.nat_sz and dpu.nhdr_sz
+as they are. These two sizes are also the marker for "no DPU and no BCE
+region" (SI_IS_DPU_EXIST()), and __pp_si_bce_decode() copies that many
+bytes into bce.nat and bce.nhdr without a check.
+
+The callers pass a struct pp_si from their stack that they did not
+clear, for example __smgr_sess_delete(). With a kernel that does not
+zero the stack the two sizes are random. The delete of a TCP session
+that ends on the board copied 160 bytes into the 32 bytes of bce.nat
+and 255 bytes into the 160 bytes of bce.nhdr, and the kernel reported
+two field-spanning writes.
+
+Clear the structure at the start of the decode, so that a region that
+the hardware session information does not have reads as absent.
+
+Vendor issue K103.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/ppv4/pp-hal/session-info/pp_si.c
++++ b/drivers/net/ppv4/pp-hal/session-info/pp_si.c
+@@ -990,6 +990,7 @@ s32 pp_si_decode(struct pp_si *si, const
+ 		       !ptr_is_null(hw_si))))
+ 		return -EINVAL;
+ 
++	memset(si, 0, sizeof(*si));
+ 	pp_si_decode_top(si, hw_si);
+ 	__pp_si_ud_decode(si, hw_si);
+ 	__pp_si_dpu_decode(si, hw_si);

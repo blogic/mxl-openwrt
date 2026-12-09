@@ -1,0 +1,38 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] epu: build the driver as a module
+
+The vendor kernel builds the driver into the kernel image and has no
+module information for it. Use module_init() in place of
+fs_initcall(), and add the device table, MODULE_DESCRIPTION() and
+MODULE_LICENSE(). The module has no exit function, as before: PPv4
+registers with its notifier chain.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/platform/x86/mxl_epu.c
++++ b/drivers/platform/x86/mxl_epu.c
+@@ -22,6 +22,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/kernel.h>
+ #include <linux/mfd/syscon.h>
++#include <linux/module.h>
+ #include <linux/notifier.h>
+ #include <linux/of.h>
+ #include <linux/platform_data/lgm_epu.h>
+@@ -793,6 +794,7 @@ static const struct of_device_id epu_pd_
+ 	{.compatible = "mxl,lgm-epu"},
+ 	{ },
+ };
++MODULE_DEVICE_TABLE(of, epu_pd_dt_ids);
+ 
+ static struct platform_driver epu_driver = {
+ 	.probe = epu_probe,
+@@ -807,4 +809,7 @@ static int __init epu_drv_register(void)
+ {
+ 	return platform_driver_register(&epu_driver);
+ }
+-fs_initcall(epu_drv_register);
++module_init(epu_drv_register);
++
++MODULE_DESCRIPTION("MaxLinear Energy Processing Unit (EPU) driver");
++MODULE_LICENSE("GPL");

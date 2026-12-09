@@ -1,0 +1,24 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: datapath: pass the multicast flood mode as enum br_mcast_flood_mode
+
+The swdev_bridge_mcast_flood callback was declared with a bool, but the
+caller and the implementation in the datapath manager use enum
+br_mcast_flood_mode. BR_MCAST_FLOOD_CPU (2) arrived as 1, which is
+BR_MCAST_FLOOD_DISCARD.
+
+Vendor issue K19.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/net/datapath_inst.h
++++ b/include/net/datapath_inst.h
+@@ -184,7 +184,8 @@ struct inst_info {
+ 	int (*dp_mac_set)(int bport, int fid, int inst, const u8 *addr);
+ 	int (*dp_mac_reset)(int bport, int fid, int inst, const u8 *addr);
+ 	int (*dp_cfg_vlan)(int inst, int vap, int ep); /* later can remove it */
+-	int (*swdev_bridge_mcast_flood)(int inst, int br_id, bool activate);
++	int (*swdev_bridge_mcast_flood)(int inst, int br_id,
++					enum br_mcast_flood_mode mode);
+ 	int (*dp_tc_vlan_set)(struct core_ops *ops, struct dp_tc_vlan *vlan,
+ 			      struct dp_tc_vlan_info *info,
+ 			      int flag);

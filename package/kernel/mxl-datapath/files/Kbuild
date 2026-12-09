@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+LINUXINCLUDE := -I$(src)/include -I$(src)/include/uapi $(LINUXINCLUDE)
+
+subdir-ccflags-y += -include $(src)/include/mxl-datapath-config.h
+subdir-ccflags-y += -DCONFIG_MXL_VPN_MODULE=1
+
+export CONFIG_MXL_NP_NET_CORE := y
+export CONFIG_NET_VENDOR_MXL := y
+export CONFIG_LGM_CQM := y
+export CONFIG_DPM_DATAPATH_PARTIAL_FEEDS := y
+export CONFIG_PPV4 := m
+export CONFIG_MXL_CBM := m
+export CONFIG_MXL_ETHSW_API := m
+export CONFIG_DPM_DATAPATH := m
+export CONFIG_MXL_UMT := m
+export CONFIG_MXL_MIB_COUNTERS := m
+export CONFIG_QOS_NOTIFY := m
+export CONFIG_QOS_TC := m
+export CONFIG_QOS_TC_SWITCH_OFFLOAD := y
+export CONFIG_MXL_XPCS := m
+export CONFIG_MXL_P34X_FWDL := m
+export CONFIG_MXL_ETH := m
+export CONFIG_MCAST_HELPER_REG := m
+export CONFIG_LGM_TOE := m
+export CONFIG_MXL_VPN := m
+
+obj-m += drivers/soc/mxl/mxl_skb_ext.o
+obj-m += drivers/soc/mxl/lgm_fw_download.o
+obj-m += drivers/dma/lgm/mcpy.o
+obj-m += drivers/platform/x86/mxl_epu.o
+obj-m += drivers/misc/intel_adp_reset.o
+obj-m += drivers/phy/intel/phy-wan-xpcs.o
+obj-m += drivers/net/ppv4/
+obj-m += drivers/net/ppa/
+obj-m += drivers/net/datapath/
+obj-m += drivers/net/ethernet/mxl/
+obj-m += net/mcast_helper/

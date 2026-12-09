@@ -1,0 +1,38 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] adp-reset: build the driver as a module
+
+The vendor Kconfig has a tristate for the driver, but the file has no
+module information and registers with rootfs_initcall(). Use
+module_init(), and add the device table, MODULE_DESCRIPTION() and
+MODULE_LICENSE(). The module has no exit function: the level must stay
+as it is while the datapath runs.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/misc/intel_adp_reset.c
++++ b/drivers/misc/intel_adp_reset.c
+@@ -19,6 +19,7 @@
+ 
+ #include <linux/bitfield.h>
+ #include <linux/mfd/syscon.h>
++#include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+@@ -131,6 +132,7 @@ static const struct of_device_id adp_res
+ 	{.compatible = "intel,adp_reset"},
+ 	{}
+ };
++MODULE_DEVICE_TABLE(of, adp_reset_dt_ids);
+ 
+ static struct platform_driver adp_reset_driver = {
+ 	.probe    =	adp_reset_probe,
+@@ -145,4 +147,7 @@ static int __init adp_reset_register(voi
+ {
+ 	return platform_driver_register(&adp_reset_driver);
+ }
+-rootfs_initcall(adp_reset_register);
++module_init(adp_reset_register);
++
++MODULE_DESCRIPTION("MaxLinear Lightning Mountain ADP level driver");
++MODULE_LICENSE("GPL");

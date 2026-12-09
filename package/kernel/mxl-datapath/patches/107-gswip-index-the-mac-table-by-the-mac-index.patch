@@ -1,0 +1,37 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: datapath: gswip: index the MAC table by the MAC index
+
+mac_probe() stored each MAC platform device in mac_dev[] at pdev->id.
+The devices are created with PLATFORM_DEVID_AUTO, so the id is a global
+counter and equals the MAC number only if no other auto-id device was
+registered before. When the driver is a module, other devices exist
+already, the entries land in the wrong slots or outside the table, and
+the switch core probe dereferences a NULL entry.
+
+Use the MAC index of the private data, which is what gsw_get_mac_ops()
+and gsw_get_macdev() look up.
+
+Vendor issue K5.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/gswip/mac/src/mac_drv.c
++++ b/drivers/net/datapath/gswip/mac/src/mac_drv.c
+@@ -227,7 +227,7 @@ static int mac_probe(struct platform_dev
+ 	/* Disable unused MAC */
+ 	if (pdata->mac_en == MAC_DIS) {
+ 		mac_reset(&pdata->ops, RESET_OFF);
+-		gswdev->mac_dev[pdev->id] = pdev;
++		gswdev->mac_dev[pdata->mac_idx - MAC_IDX_2] = pdev;
+ 		return 0;
+ 	}
+ 
+@@ -260,7 +260,7 @@ static int mac_probe(struct platform_dev
+ 	/* Request IRQ for MAC */
+ 	mac_irq_init(pdata);
+ 
+-	gswdev->mac_dev[pdev->id] = pdev;
++	gswdev->mac_dev[pdata->mac_idx - MAC_IDX_2] = pdev;
+ 
+ 	pdata->ops.init(&pdata->ops);
+ 

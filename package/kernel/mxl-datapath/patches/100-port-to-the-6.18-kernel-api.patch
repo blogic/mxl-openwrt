@@ -1,0 +1,3515 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] mxl-datapath: port to the 6.18 kernel API
+
+Port the MaxLinear UPDK datapath drivers from the vendor kernel 5.15 to
+6.18. No functional change intended.
+
+- soc/mxl: explicit OF include in lgm_fw_download and a static
+  file-local function in mxl_skb_ext. The changes to lgm_gen_pool and
+  lgm_soc, which stay in the kernel, are in the kernel patch 900-06.
+- mcpy: make the two file-local functions static.
+- PPv4: hrtimer_setup(), kstrtobool(), for_each_set_bitrange(), void
+  platform remove, SLAB_MEM_SPREAD removal, include paths and headers.
+- CQM: of_property_for_each_u32(), alloc_netdev_dummy(),
+  netif_napi_add_weight(), void platform remove, strscpy(), include
+  paths, and the warnings that 6.18 turns into errors.
+- GSWIP: MDIO clause 45 callbacks, adjfine, kernel_ethtool_ts_info, void
+  platform remove, class_create(), timer renames, include paths, and the
+  warnings that 6.18 turns into errors. MAC_2..MAC_10 and MAC_LAST
+  become MAC_IDX_2..MAC_IDX_10 and MAC_IDX_LAST, because MAC_10 clashes
+  with the phylink capability of the same name. set_macaddr and the
+  functions below it take a const address.
+- DPM stub layer and API headers: kernel_ethtool_ts_info, strscpy(), a
+  missing include and const MAC addresses in the instance callbacks.
+- XPCS: void platform remove, devm_device_add_group() and a missing
+  include.
+- P34x: MDIO clause 45 accessors, mdiobus_scan_c22(), adjfine,
+  devm_device_add_group(), void platform remove and static file-local
+  functions.
+- UMT and datapath_wa: void platform remove, a missing include and the
+  inner UDP header accessor.
+- WAN XPCS PHY: void platform remove, strscpy() and a prototype for the
+  exported phy_serdes_dig_ovrd().
+- EPU: devm_device_add_group() and missing includes.
+- Ethernet driver: phylink with supported_interfaces, mac_capabilities
+  and an embedded phylink_pcs that forwards the link state to the
+  existing code, with the private coupling to the mxl_xpcs driver
+  unchanged. Also ethtool_keee, dev_addr_set(), void platform remove, the
+  MAC_IDX_ enumerator names and a variable that was declared only with
+  the thermal option enabled.
+  The 5.15 phylink called mac_config() at every link up of a PHY or a
+  fixed link, with the resolved speed and link state, and the driver
+  passes the link state to reinit_xpcs(). The XPCS driver re-initializes
+  the XPCS when the mode changes, or when the MAC reports a link and the
+  PCS link is down. The 6.18 phylink calls mac_config() only for a major
+  reconfiguration, with the speed unknown and the link down. So the
+  same call also runs at link up, from a new pcs_link_up() callback
+  with the resolved interface and speed, for all modes but in-band ones
+  (mac_config() returned early for these with a PHY, and was not called
+  at link up without one). mac_xpcs_reinit() holds the code of both
+  callers.
+- Multicast helper registration: dev_get_flags() is netif_get_flags().
+- qos_tc:
+  - The user cookie of a flow action entry is user_cookie; cookie is
+    now the number that the core gives to the action.
+  - used_keys of a flow dissector has 64 bits: build the key masks with
+    BIT_ULL() and print the value with %llx.
+  - The CFM key has the level and the version in one byte, mdl_ver.
+    Take the level with FLOW_DIS_CFM_MDL_MASK.
+  - The peak rate of a police action is police.peakrate_bytes_ps. The
+    vendor kernel had its own member peak_bytes_ps.
+  - dev_base_lock is gone. qos_tc_replicate_mappings_for_subifs() walks
+    the device list under rcu_read_lock() with for_each_netdev_rcu().
+    The section stays atomic as it was under the read lock.
+  - asm/unaligned.h is linux/unaligned.h, strlcpy() is strscpy().
+- PPA hook layer: the hook layer holds copies of kernel functions that
+  are static in the kernel. Bring each copy to the 6.18 version of its
+  original.
+  - ppa_get_rps_cpu() and ppa_set_rps_cpu() follow get_rps_cpu() and
+    set_rps_cpu() of net/core/dev.c: the socket flow table and the CPU
+    mask are in net_hotdata, the device flow table has a log size and
+    is indexed with hash_32() (ppa_rfs_slot() is the copy of
+    rfs_slot()), a flow keeps its hash, and a hardware filter of an
+    active flow is replaced only for the same hash and another CPU
+    (ppa_rps_flow_is_active() is the copy of rps_flow_is_active()). The
+    fields that other CPUs read are accessed with READ_ONCE() and
+    WRITE_ONCE() as in the kernel.
+  - ppa_hash_conntrack_raw() follows hash_conntrack_raw() of
+    nf_conntrack_core.c: siphash over the tuple up to the direction,
+    with a siphash key in place of the 32 bit seed. The vendor copy was
+    the jhash2 version of older kernels. The function has no zone
+    argument, so the key has no zone part. The seed is private to the
+    PPA as before, so the value is not the hash of the kernel table in
+    either version.
+  - ppa_ipv4_local_deliver() frees a frame that fails the xfrm policy
+    check with kfree_skb_reason() as ip_protocol_deliver_rcu() does.
+    ppa_ipv6_local_deliver() resets the conntrack reference after the
+    policy check as ip6_protocol_deliver_rcu() does.
+  - from_timer() and del_timer_sync() are gone: the aliases
+    ppa_from_timer and ppa_timer_del of ppa_stack_al.h name
+    timer_container_of() and timer_delete_sync().
+- TOE:
+  - The remove callback of a platform driver returns void.
+  - of_property_for_each_u32() takes three arguments and declares its
+    own iterator.
+  - irq_get_effective_affinity_mask() returns a const mask.
+  - struct vlan_hdr and VLAN_HLEN need <linux/if_vlan.h>, which no
+    other header of this file includes any more.
+  - GSO_MAX_SIZE is no longer 65536. Since the introduction of BIG TCP
+    it is 8 * GSO_MAX_SEGS, and the old value has the name
+    GSO_LEGACY_MAX_SIZE. The driver uses the constant as the default
+    and as the upper limit of the module parameter max_gso_sz. That
+    value is the size of a gather buffer and the GSO size limit that
+    the datapath manager sets on each network device. The hardware
+    limit is 65536, as the parameter description says, so use
+    GSO_LEGACY_MAX_SIZE.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/dma/lgm/mcpy.c
++++ b/drivers/dma/lgm/mcpy.c
+@@ -177,7 +177,7 @@ static void hw_mcpy_reset(struct intel_m
+ 	mcpy_update_bits(priv, MCPY_GCTRL, 0, 1, MCPY_RST);
+ }
+ 
+-void hw_mcpy_cr3_init(struct intel_mcpy_priv *priv, unsigned int pid)
++static void hw_mcpy_cr3_init(struct intel_mcpy_priv *priv, unsigned int pid)
+ {
+ 	unsigned long cr3_reg = __native_read_cr3();
+ 	u32 val, cr3_h;
+@@ -431,7 +431,7 @@ static void mcpy_wait_cpl(struct intel_m
+  *   Both dst and src address are 64B unaligned.
+  *   copy length larger than 2048
+  */
+-int mcpy_align_check(void *dst_addr, void *src_addr, unsigned int len)
++static int mcpy_align_check(void *dst_addr, void *src_addr, unsigned int len)
+ {
+ 	dma_addr_t dst, src;
+ 
+--- a/drivers/net/datapath/cqm/Makefile
++++ b/drivers/net/datapath/cqm/Makefile
+@@ -1,7 +1,7 @@
+ #
+ # Makefile for CBM driver.
+ #
+-ccflags-y += -I$(srctree)/$(src)/lgm
++ccflags-y += -I$(src)/lgm
+ 
+ obj-$(CONFIG_MXL_CBM) +=  cqm_dev.o cqm_common.o cbm_wrapper.o
+ ifneq ($(CONFIG_LGM_CQM),)
+--- a/drivers/net/datapath/cqm/cbm_wrapper.c
++++ b/drivers/net/datapath/cqm/cbm_wrapper.c
+@@ -18,6 +18,13 @@
+ 
+ #include "cqm_common.h"
+ static const struct cbm_ops *g_cbm_ops;
++
++s32 pib_program_overshoot(u32 overshoot_bytes);
++s32 pib_status_get(struct pib_stat *ctrl);
++s32 pib_ovflw_cmd_get(u32 *cmd);
++s32 pib_illegal_cmd_get(u32 *cmd);
++s32 pon_deq_cntr_get(int port, u32 *count);
++
+ s32 cbm_get_mtu_size(struct cbm_mtu *mtu)
+ {
+ 	if (g_cbm_ops->cbm_get_mtu_size)
+--- a/drivers/net/datapath/cqm/cqm_common.c
++++ b/drivers/net/datapath/cqm/cqm_common.c
+@@ -143,15 +143,15 @@ void cbm_add_ls_port(int idx, int flag,
+ 	}
+ }
+ 
+-void cbm_ls_spread_alg_set(u32 alg, void __iomem *cqm_ls_addr_base)
++static void cbm_ls_spread_alg_set(u32 alg, void __iomem *cqm_ls_addr_base)
+ {
+ 	cbm_assert(alg < SPREAD_MAX, "illegal cbm load spread alg");
+ 	set_val((LS_BASE + LS_SPR_CTRL), alg, LS_SPR_CTRL_SPR_SEL_MASK,
+ 		LS_SPR_CTRL_SPR_SEL_POS);
+ }
+ 
+-void cbm_ls_port_weight_set(u32 port_id, u32 weight,
+-			    void __iomem *cqm_ls_addr_base)
++static void cbm_ls_port_weight_set(u32 port_id, u32 weight,
++				   void __iomem *cqm_ls_addr_base)
+ {
+ 	u32 pos, mask;
+ 
+--- a/drivers/net/datapath/cqm/cqm_common.h
++++ b/drivers/net/datapath/cqm/cqm_common.h
+@@ -184,6 +184,10 @@ void buf_addr_adjust(unsigned long buf_b
+ int cbm_linearise_buf(struct sk_buff *skb, struct cbm_tx_data *data,
+ 		      int buf_size, void *new_buf);
+ void init_cbm_ls(void __iomem *cqm_ls_addr_base, int port_num, int *skip);
++void cbm_add_ls_port(int idx, int flag, void __iomem *cqm_ls_addr_base);
++void cbm_ls_flowid_map_set(u32 col, u32 val, void __iomem *cqm_ls_addr_base);
++u32 cbm_ls_flowid_map_get(u32 col, void __iomem *ls_base);
++u32 cbm_ls_port_weight_get(u32 port_id, void __iomem *cqm_ls_addr_base);
+ int cqm_dma_get_controller(char *ctrl);
+ int dp_dma_get_controller(char *ctrl);
+ void ls_intr_ctrl(u32 val, void __iomem *cqm_ls_addr_base);
+--- a/drivers/net/datapath/cqm/cqm_dev.c
++++ b/drivers/net/datapath/cqm/cqm_dev.c
+@@ -348,8 +348,6 @@ struct device_node *parse_dts(int j, voi
+ 	struct cqm_data *cqm_pdata = NULL;
+ 	unsigned int intr[MAX_NUM_INTR];
+ 	struct resource resource[MAX_NUM_BASE_ADDR];
+-	struct property *prop;
+-	const __be32 *p;
+ 	u32 dt_cfg;
+ 	s32 count = 0;
+ 	u32 sys_type_flag = 0;
+@@ -451,8 +449,8 @@ struct device_node *parse_dts(int j, voi
+ 			continue;
+ 		}
+ 
+-		of_property_for_each_u32(cpu_deq_port, "mxl,deq-port", prop,
+-					 p, cqm_pdata->dq_port[idx]) {
++		of_property_for_each_u32(cpu_deq_port, "mxl,deq-port",
++					 cqm_pdata->dq_port[idx]) {
+ 			idx++;
+ 		}
+ 
+@@ -463,8 +461,8 @@ struct device_node *parse_dts(int j, voi
+ 			continue;
+ 		}
+ 
+-		of_property_for_each_u32(cpu_deq_port, "mxl,np-dpdk", prop,
+-					 p, cqm_pdata->dpdk_cfg[dpdk_idx]) {
++		of_property_for_each_u32(cpu_deq_port, "mxl,np-dpdk",
++					 cqm_pdata->dpdk_cfg[dpdk_idx]) {
+ 			dpdk_idx++;
+ 		}
+ 	}
+@@ -472,8 +470,7 @@ struct device_node *parse_dts(int j, voi
+ 
+ 	idx = 0;
+ 	wav_node = of_parse_phandle(node, "mxl,wav-port-resv", 0);
+-	of_property_for_each_u32(wav_node, "mxl,wav-port-resv",
+-				 prop, p, dt_cfg) {
++	of_property_for_each_u32(wav_node, "mxl,wav-port-resv", dt_cfg) {
+ 		cqm_pdata->port_resv[idx++] = dt_cfg;
+ 	}
+ 
+@@ -507,7 +504,7 @@ err_free_pdata:
+ 	return NULL;
+ }
+ 
+-int add_cqm_dev(int i)
++static int add_cqm_dev(int i)
+ {
+ 	struct platform_device *pdev = NULL;
+ 	void *pdata = NULL;
+--- a/drivers/net/datapath/cqm/cqm_dev.h
++++ b/drivers/net/datapath/cqm/cqm_dev.h
+@@ -104,4 +104,6 @@ struct cqm_data {
+ 	struct deq_dma_delay_s deq_dma_delay[DLY_PORT_COUNT];
+ 	u32 bm_buf_sizes[BM_BUF_SIZE_MAX];
+ };
++
++int nodefromdevice(const char *dev);
+ #endif
+--- a/drivers/net/datapath/cqm/lgm/Makefile
++++ b/drivers/net/datapath/cqm/lgm/Makefile
+@@ -1,9 +1,9 @@
+ #
+ # Makefile for CBM driver.
+ #
+-ccflags-y += -I$(srctree)/$(src)/../
++ccflags-y += -I$(src)/../
+ 
+ obj-$(CONFIG_MXL_CBM) += cqm.o cqm_config.o cqm_debugfs.o
+ #CFLAGS_cqm.o := -DDEBUG
+-ccflags-y       += -Iinclude/net
++ccflags-y       += -I$(srctree)/include/net
+ 
+--- a/drivers/net/datapath/cqm/lgm/cqm.c
++++ b/drivers/net/datapath/cqm/lgm/cqm.c
+@@ -24,6 +24,7 @@
+ #include <linux/percpu.h>
+ #include <linux/ethtool.h>
+ #include <linux/log2.h>
++#include <linux/of_device.h>
+ #include <soc/mxl/mxl_sec.h>
+ #include <soc/mxl/mxl_gen_pool.h>
+ #include <dt-bindings/net/mxl,lgm-cqm.h>
+@@ -137,7 +138,7 @@ static s32 cqm_dequeue_dma_port_uninit(s
+ static s32 cqm_pp_policy_setup(enum DIRECTION, enum CQM_SUP_DEVICE, u32);
+ static void init_cqm_enq_cpu_port(u32, u32);
+ static void init_qos_bypass_dma_deq(const u32);
+-static s32 get_cqmport(u32 *, enum EQM_DQM_PORT_TYPE, enum DQ_PORT_SUB_TYPE, const u32);
++static s32 get_cqmport(u32 *, enum EQM_DQM_PORT_TYPE, u32, const u32);
+ static s32 handle_dma_chnl_init(s32, u32);
+ static void cqm_vm_pool_check_enable(const u32, const u16, const u16);
+ static u8 get_pool_from_policy(const s16 id);
+@@ -312,7 +313,7 @@ static inline int cqm_desc_data_egflag(u
+ 	return (dw & 0x80000000) >> 31;
+ }
+ 
+-enum CQM_SUP_DEVICE get_type_from_alloc_flags(u32 flags)
++static enum CQM_SUP_DEVICE get_type_from_alloc_flags(u32 flags)
+ {
+ 	if (flags & FLAG_WLAN)
+ 		return WAV;
+@@ -368,7 +369,7 @@ static inline bool is_cpu_iso_pool(int p
+ 		 cqm_ctrl->lrouc_ddr_pool != INVALID_POOL_ID));
+ }
+ 
+-int cqm_get_version(void)
++static int cqm_get_version(void)
+ {
+ 	u32 ver = cqm_ctrl->version;
+ 	if ((ver & CBM_VERSION_REG_MAJOR_MASK) == 0x3) {
+@@ -588,7 +589,7 @@ static void enable_buf_alloc_soffet(cons
+ 	}
+ }
+ 
+-int find_eqm_port_type(int port)
++static int find_eqm_port_type(int port)
+ {
+ 	struct eqm_pid_s *p = &cqm_ctrl->eqm_pid_cfg;
+ 
+@@ -604,7 +605,7 @@ int find_eqm_port_type(int port)
+ 		return NONE_TYPE;
+ }
+ 
+-int find_dqm_port_type(int port)
++static int find_dqm_port_type(int port)
+ {
+ 	struct dqm_pid_s *p = &cqm_ctrl->dqm_pid_cfg;
+ 
+@@ -665,7 +666,7 @@ static bool is_lrouc_pool(const u8 id)
+ 		return false;
+ }
+ 
+-void deq_umt_trigger(const int *cbm_port, struct umt_trig *ctrl)
++static void deq_umt_trigger(const int *cbm_port, struct umt_trig *ctrl)
+ {
+ 	u32 aca_port = cbm_port[0] - cqm_ctrl->dqm_pid_cfg.aca_start;
+ 	u32 config = 0, pattern = BIT(0);
+@@ -2517,8 +2518,8 @@ NO_OPTIMIZE cqm_qidt_set(const struct cq
+ 	}
+ }
+ 
+-s32 NO_OPTIMIZE queue_map_get(int cbm_inst, s32 queue_id, s32 *num_entries,
+-			      cbm_queue_map_entry_t **entries, u32 flags)
++static s32 NO_OPTIMIZE queue_map_get(int cbm_inst, s32 queue_id, s32 *num_entries,
++				     cbm_queue_map_entry_t **entries, u32 flags)
+ {
+ 	int i = 0, j = 0, k = 0;
+ 	u32 index, mode, sel_field, egflag;
+@@ -2598,8 +2599,8 @@ s32 NO_OPTIMIZE queue_map_get(int cbm_in
+ 	return CBM_SUCCESS;
+ }
+ 
+-s32 NO_OPTIMIZE queue_map_set(int cbm_inst, s32 queue_id,
+-			      cbm_queue_map_entry_t *entry, u32 flags)
++static s32 NO_OPTIMIZE queue_map_set(int cbm_inst, s32 queue_id,
++				     cbm_queue_map_entry_t *entry, u32 flags)
+ {
+ 	unsigned long sys_flag;
+ 	struct cqm_qidt_elm qidt_elm = {0};
+@@ -2659,7 +2660,7 @@ s32 NO_OPTIMIZE queue_map_set(int cbm_in
+ 	return CBM_SUCCESS;
+ }
+ 
+-void queue_map_buf_free(cbm_queue_map_entry_t *entries)
++static void queue_map_buf_free(cbm_queue_map_entry_t *entries)
+ {
+ 	kfree(entries);
+ }
+@@ -2714,7 +2715,7 @@ void *cqm_get_dmadesc_64(void)
+ 	return cqm_ctrl->dmadesc_64;
+ }
+ 
+-void *cqm_get_dmadesc_64_phys(void)
++static void *cqm_get_dmadesc_64_phys(void)
+ {
+ 	return cqm_ctrl->dmadesc_64_phys;
+ }
+@@ -2941,7 +2942,7 @@ static int lgm_ioc_enable(void)
+ 	return 0;
+ }
+ 
+-unsigned long
++static unsigned long
+ NO_OPTIMIZE cqm_cpu_enqueue(u32 pid, struct cbm_desc *desc,
+ 			    unsigned long data_ptr)
+ {
+@@ -3330,7 +3331,9 @@ static s32 cqm_cpu_pkt_tx_chksum_wa(stru
+ 	 * those packets and clears tcp_chksum field in PMAC.
+ 	 */
+ 	if (skb->ip_summed == CHECKSUM_PARTIAL && !pmac->tcp_chksum) {
+-		udph = skb->encapsulation ? inner_udp_hdr(skb) : udp_hdr(skb);
++		udph = skb->encapsulation ?
++		       (struct udphdr *)skb_inner_transport_header(skb) :
++		       udp_hdr(skb);
+ 
+ 		csum = csum_sub(skb_checksum(skb, offset, skb->len - offset, 0),
+ 				(__wsum)udph->check);
+@@ -4024,7 +4027,7 @@ NO_OPTIMIZE cqm_cpu_port_get(struct cbm_
+ 	return CBM_SUCCESS;
+ }
+ 
+-void print_reg(char *name, void *addr)
++static void print_reg(char *name, void *addr)
+ {
+ 	dev_dbg(cqm_ctrl->dev, "%s addr: 0x%8p, val: 0x%8x\n",
+ 		name, addr, cbm_r32(addr));
+@@ -4405,7 +4408,7 @@ NO_OPTIMIZE cqm_dp_port_dealloc(struct m
+ 	return DP_SUCCESS;
+ }
+ 
+-s32 NO_OPTIMIZE alloc_dynamic_dp_id(u32 flags, u32 dev_port)
++static s32 NO_OPTIMIZE alloc_dynamic_dp_id(u32 flags, u32 dev_port)
+ {
+ 	s32 alloc_id;
+ 	struct cqm_pmac_port_map *dp_local_entry = NULL;
+@@ -4718,7 +4721,7 @@ NO_OPTIMIZE get_port_position(const u32
+  */
+ static s32
+ NO_OPTIMIZE get_cqmport(u32 *port, enum EQM_DQM_PORT_TYPE group,
+-			enum DQ_PORT_SUB_TYPE type, const u32 flags)
++			u32 type, const u32 flags)
+ {
+ 	u32 range = 0;
+ 	u32 end = 0;
+@@ -7185,8 +7188,8 @@ static void NO_OPTIMIZE cqm_deq_pon_port
+ 	}
+ }
+ 
+-s32 NO_OPTIMIZE qos_q_flush(s32 cqm_inst, s32 cqm_drop_port,
+-			    s32 qid, s32 nodeid)
++static s32 NO_OPTIMIZE qos_q_flush(s32 cqm_inst, s32 cqm_drop_port,
++				   s32 qid, s32 nodeid)
+ {
+ 	void *dma_desc = cqm_ctrl->dmadesc_128;
+ 	int no_packet = 0;
+@@ -7334,7 +7337,7 @@ static int cpu_pool_free(void)
+ 	return CBM_SUCCESS;
+ }
+ 
+-int is_fsqm(u32 desc2)
++static int is_fsqm(u32 desc2)
+ {
+ 	u32 p_st = (u32)bm_pool_conf[CQM_LGM_TOTAL_POOLS - 1].pool_start_low;
+ 	u32 p_end = (u32)bm_pool_conf[CQM_LGM_TOTAL_POOLS - 1].pool_end_low;
+@@ -9666,7 +9669,7 @@ static int NO_OPTIMIZE conf_deq_dma_port
+ }
+ 
+ /* Map buf size to sys pool */
+-int port_idx_to_buf_size(int idx)
++static int port_idx_to_buf_size(int idx)
+ {
+ 	int buf_size = 0;
+ 
+@@ -11242,10 +11245,16 @@ static int NO_OPTIMIZE cqm_lgm_probe(str
+ 	}
+ 	cqm_enable_re_insertion_port(0);
+ 
+-	init_dummy_netdev(&cqm_ctrl->dummy_dev);
++	cqm_ctrl->dummy_dev = alloc_netdev_dummy(0);
++	if (!cqm_ctrl->dummy_dev)
++		return -ENOMEM;
+ 	memset(&cqm_ctrl->cqm_napi, 0, sizeof(cqm_ctrl->cqm_napi));
+ 
+-	init_dummy_netdev(&cqm_ctrl->dummy_dev_dp);
++	cqm_ctrl->dummy_dev_dp = alloc_netdev_dummy(0);
++	if (!cqm_ctrl->dummy_dev_dp) {
++		free_netdev(cqm_ctrl->dummy_dev);
++		return -ENOMEM;
++	}
+ 	memset(&cqm_ctrl->cqm_napi_dp, 0, sizeof(cqm_ctrl->cqm_napi_dp));
+ 
+ 	for_each_online_cpu(i) {
+@@ -11257,9 +11266,9 @@ static int NO_OPTIMIZE cqm_lgm_probe(str
+ 			cqm_ctrl->cqm_napi[idx].desc =
+ 				(struct dp_dma_desc __iomem *)(cqm_ctrl->ls +
+ 				CBM_LS_PORT(idx, desc.desc0));
+-			netif_napi_add(&cqm_ctrl->dummy_dev,
+-				       &cqm_ctrl->cqm_napi[idx].napi,
+-				       cqm_poll, CQM_NAPI_POLL_WEIGHT);
++			netif_napi_add_weight(cqm_ctrl->dummy_dev,
++					      &cqm_ctrl->cqm_napi[idx].napi,
++					      cqm_poll, CQM_NAPI_POLL_WEIGHT);
+ 			napi_enable(&cqm_ctrl->cqm_napi[idx].napi);
+ 		}
+ 	}
+@@ -11270,9 +11279,9 @@ static int NO_OPTIMIZE cqm_lgm_probe(str
+ 		cqm_ctrl->cqm_napi_dp[idx].read_idx = 0;
+ 		cqm_ctrl->cqm_napi_dp[idx].desc = (struct dp_dma_desc __iomem *)(cqm_ctrl->deq +
+ 						  DQ_CPU_PORT(idx + CQM_CPU_VM_PORT_OFFSET, desc[0]));
+-		netif_napi_add(&cqm_ctrl->dummy_dev_dp,
+-			       &cqm_ctrl->cqm_napi_dp[idx].napi,
+-			       cqm_poll_dp, CQM_NAPI_POLL_WEIGHT);
++		netif_napi_add_weight(cqm_ctrl->dummy_dev_dp,
++				      &cqm_ctrl->cqm_napi_dp[idx].napi,
++				      cqm_poll_dp, CQM_NAPI_POLL_WEIGHT);
+ 		napi_enable(&cqm_ctrl->cqm_napi_dp[idx].napi);
+ 	}
+ 
+@@ -11295,9 +11304,8 @@ static int NO_OPTIMIZE cqm_lgm_probe(str
+ 	return 0;
+ }
+ 
+-static int cqm_lgm_release(struct platform_device *pdev)
++static void cqm_lgm_release(struct platform_device *pdev)
+ {
+-	return 0;
+ }
+ 
+ static struct platform_driver cqm_lgm_driver = {
+@@ -11309,7 +11317,7 @@ static struct platform_driver cqm_lgm_dr
+ 	},
+ };
+ 
+-int __init cqm_lgm_init(void)
++static int __init cqm_lgm_init(void)
+ {
+ 	return platform_driver_register(&cqm_lgm_driver);
+ }
+--- a/drivers/net/datapath/cqm/lgm/cqm.h
++++ b/drivers/net/datapath/cqm/lgm/cqm.h
+@@ -924,8 +924,8 @@ struct cqm_lpid_config_s {
+ struct cqm_ctrl {
+ 	int id;
+ 	struct device *dev;
+-	struct net_device dummy_dev;
+-	struct net_device dummy_dev_dp;
++	struct net_device *dummy_dev;
++	struct net_device *dummy_dev_dp;
+ 	struct cqm_napi cqm_napi[CQM_MAX_INTR_LINE];
+ 	struct cqm_napi cqm_napi_dp[CQM_MAX_INTR_LINE];
+ 	int num_dqm_ports;
+--- a/drivers/net/datapath/cqm/lgm/cqm_debugfs.c
++++ b/drivers/net/datapath/cqm/lgm/cqm_debugfs.c
+@@ -1759,8 +1759,8 @@ void cqm_lookup_table_remap(int old_q, i
+ 		pr_info("No mapping to queue id %d yet\n", new_q);
+ }
+ 
+-ssize_t cqm_get_qid_via_index32(struct file *file, const char *buf,
+-				size_t count, loff_t *ppos)
++static ssize_t cqm_get_qid_via_index32(struct file *file, const char *buf,
++				       size_t count, loff_t *ppos)
+ {
+ 	int err = 0, len = 0;
+ 	char data[100];
+@@ -2686,7 +2686,7 @@ static const struct seq_operations cqm_s
+ 	.show = cqm_seq_show
+ };
+ 
+-void cqm_dummy_single_show(struct seq_file *s)
++static void cqm_dummy_single_show(struct seq_file *s)
+ {
+ 	seq_puts(s, "Cat Not implemented yet !\n");
+ }
+@@ -2905,7 +2905,7 @@ int cqm_debugfs_init(struct cqm_ctrl *pc
+ 	struct dentry *file;
+ 	u8 i;
+ 
+-	strlcpy(cqm_dir, pctrl->name, sizeof(cqm_dir));
++	strscpy(cqm_dir, pctrl->name, sizeof(cqm_dir));
+ 	pctrl->debugfs = debugfs_create_dir(cqm_dir, NULL);
+ 
+ 	for (i = 0; i < sizeof(cqm_dbg_entries) / sizeof(struct cqm_dbg_entry);
+--- a/drivers/net/datapath/cqm/lgm/cqm_debugfs.h
++++ b/drivers/net/datapath/cqm/lgm/cqm_debugfs.h
+@@ -28,6 +28,7 @@
+ #include <linux/sort.h>
+ #include <linux/skbuff.h>
+ #include <linux/version.h>
++#include <net/mxl_cbm_api.h>
+ 
+ #define get_val(val, mask, offset) (((val) & (mask)) >> (offset))
+ #define CONFIG_MXL_CQM_DBG
+--- a/drivers/net/datapath/datapath_wa/dp_tx_hook.c
++++ b/drivers/net/datapath/datapath_wa/dp_tx_hook.c
+@@ -44,7 +44,9 @@ static int udp_cksum_wa_handler(struct s
+ 	if ((skb->ip_summed == CHECKSUM_PARTIAL) &&
+ 	    (pmac->tcp_type == UDP_OVER_IPV4 ||
+ 	     pmac->tcp_type == UDP_OVER_IPV6)) {
+-		udph = skb->encapsulation ? inner_udp_hdr(skb) : udp_hdr(skb);
++		udph = skb->encapsulation ?
++		       (struct udphdr *)skb_inner_transport_header(skb) :
++		       udp_hdr(skb);
+ 		udp_plen = ntohs(udph->len) - sizeof(struct udphdr);
+ 		if (udp_plen < 8)
+ 			pmac->tcp_chksum = 0;
+--- a/drivers/net/datapath/dpm/datapath_api_fn.c
++++ b/drivers/net/datapath/dpm/datapath_api_fn.c
+@@ -5,6 +5,7 @@
+  ******************************************************************************/
+ 
+ #include <net/datapath_api.h>
++#include <net/datapath_proc_api.h>
+ #include <linux/version.h>
+ 
+ int (*dp_rx_enable_fn)(struct net_device *netif, char *ifname, u32 flags) = NULL;
+@@ -303,7 +304,7 @@ int (*dp_dev_update_xfrm_fn)(struct net_
+ EXPORT_SYMBOL(dp_dev_update_xfrm_fn);
+ 
+ int (*dp_get_ts_info_fn)(struct net_device *dev,
+-     struct ethtool_ts_info *ts_info) =NULL;
++     struct kernel_ethtool_ts_info *ts_info) =NULL;
+ EXPORT_SYMBOL(dp_get_ts_info_fn);
+ 
+ int (*dp_ndo_do_ioctl_fn)(struct net_device *dev, struct ifreq *ifr, int cmd);
+@@ -1272,7 +1273,7 @@ EXPORT_SYMBOL(dp_dev_update_xfrm);
+ 
+ /* ptp */
+ int dp_get_ts_info(struct net_device *dev,
+-		   struct ethtool_ts_info *ts_info)
++		   struct kernel_ethtool_ts_info *ts_info)
+ {
+ 	if (dp_get_ts_info_fn)
+ 		return dp_get_ts_info_fn(dev, ts_info);
+@@ -1313,7 +1314,7 @@ static int __init dp_dbg_lvl_set(char *s
+ 	if (strlen(str) + 1 >= sizeof(dp_dbg_cmdline))
+ 		pr_info("dp: had better increase dp_dbg_cmdline size to %ld\n",
+ 			strlen(str) + 1);
+-	strlcpy(dp_dbg_cmdline, str, sizeof(dp_dbg_cmdline));
++	strscpy(dp_dbg_cmdline, str, sizeof(dp_dbg_cmdline));
+ 	return 0;
+ }
+ /* uboot pass dp_dbg= to linux built-in kernel module */
+--- a/drivers/net/datapath/gswip/gswip_dev/Makefile
++++ b/drivers/net/datapath/gswip/gswip_dev/Makefile
+@@ -2,5 +2,5 @@
+ # Makefile for GSWIP Framework
+ #
+ 
+-ccflags-y += -I$(srctree)/$(src)/ -I$(srctree)/$(src)/../switchcore/include/ -I$(srctree)/$(src)/../mac/include
++ccflags-y += -I$(src)/ -I$(src)/../switchcore/include/ -I$(src)/../mac/include
+ obj-$(CONFIG_MXL_ETHSW_API) += gsw_dev.o
+--- a/drivers/net/datapath/gswip/gswip_dev/gsw_dev.c
++++ b/drivers/net/datapath/gswip/gswip_dev/gsw_dev.c
+@@ -182,7 +182,7 @@ static struct gsw_cell gsw_dev_cells[] =
+ 
+ struct gswss gsw_dev[MAX_GSWDEV];
+ 
+-struct reset_control *gsw_reset_get(struct platform_device *pdev)
++static struct reset_control *gsw_reset_get(struct platform_device *pdev)
+ {
+ 	struct reset_control *gsw_rst;
+ 
+@@ -806,10 +806,10 @@ static u64 _rxfifo_err_count(struct mac_
+  * if per MAC rxfifo_err exceeds rxfifo_err_threshold,
+  * it resets corresponding MAC adaption layer
+  */
+-static int rxfifo_err_poll(struct delayed_work *work)
++static void rxfifo_err_poll(struct work_struct *work)
+ {
+ 	struct mac_rxfifo_poll *rxfifo_err =
+-		container_of(work, struct mac_rxfifo_poll, work);
++		container_of(to_delayed_work(work), struct mac_rxfifo_poll, work);
+ 	u32 devid = 0;
+ 	int mac_cnt = gsw_get_mac_subifcnt(devid);
+ 	int i = 0;
+@@ -819,7 +819,7 @@ static int rxfifo_err_poll(struct delaye
+ 	int err_cnt = 0;
+ 
+ 	for (i = 0; i < mac_cnt; i++) {
+-		ops = gsw_get_mac_ops(devid, MAC_2 + i);
++		ops = gsw_get_mac_ops(devid, MAC_IDX_2 + i);
+ 		if (!ops)
+ 			continue;
+ 
+@@ -878,8 +878,6 @@ static int rxfifo_err_poll(struct delaye
+ 
+ 	/* reschedule to check later after 1 sec*/
+ 	schedule_delayed_work(&rxfifo_err->work, msecs_to_jiffies(1000));
+-
+-	return 1;
+ }
+ 
+ static void cfg_rxfifo_err_poll(struct platform_device *pdev, int devid)
+@@ -890,7 +888,7 @@ static void cfg_rxfifo_err_poll(struct p
+ 	int idx;
+ 
+ 	for (idx = 0; idx < mac_cnt; idx++) {
+-		ops = gsw_get_mac_ops(devid, MAC_2 + idx);
++		ops = gsw_get_mac_ops(devid, MAC_IDX_2 + idx);
+ 		pdata = GET_MAC_PDATA(ops);
+ 
+ 		if (pdata->rxfifo_err.rxfifo_err_threshold) {
+@@ -898,7 +896,7 @@ static void cfg_rxfifo_err_poll(struct p
+ 			 * for all MAC's in every 1 sec
+ 			 */
+ 			dev_dbg(&pdev->dev, "%s: start rxfifo_err_poll work queue\n", __func__);
+-			INIT_DELAYED_WORK(&pdata->rxfifo_err.work, (work_func_t)rxfifo_err_poll);
++			INIT_DELAYED_WORK(&pdata->rxfifo_err.work, rxfifo_err_poll);
+ 			schedule_delayed_work(&pdata->rxfifo_err.work, msecs_to_jiffies(1000));
+ 			break;
+ 		}
+@@ -1089,7 +1087,7 @@ EXPORT_SYMBOL(gsw_get_adap_ops);
+ /* Upper layer gives MAC Idx as 2, 3, 4, ... */
+ struct mac_ops *gsw_get_mac_ops(u32 devid, u32 mac_idx)
+ {
+-	u32 macid = mac_idx - MAC_2;
++	u32 macid = mac_idx - MAC_IDX_2;
+ 
+ 	if (macid >= gsw_dev[devid].mac_subdevs_cnt)
+ 		return NULL;
+@@ -1122,7 +1120,7 @@ EXPORT_SYMBOL(gsw_get_coredev);
+ 
+ struct platform_device *gsw_get_macdev(u32 devid, u32 mac_idx)
+ {
+-	u32 macid = mac_idx - MAC_2;
++	u32 macid = mac_idx - MAC_IDX_2;
+ 
+ 	if (macid > gsw_dev[devid].mac_subdevs_cnt) {
+ 		pr_crit("%s: No. of Mac Idx given is more than Mac Sub devs"
+--- a/drivers/net/datapath/gswip/mac/Makefile
++++ b/drivers/net/datapath/gswip/mac/Makefile
+@@ -2,7 +2,7 @@
+ # Makefile for MAC
+ #
+ 
+-ccflags-y += -I$(srctree)/$(src)/include -Wimplicit-fallthrough
++ccflags-y += -I$(src)/include -Wimplicit-fallthrough
+ obj-$(CONFIG_MXL_ETHSW_API) += mac_driver.o
+ 
+ mac_driver-objs += src/macsec_drv.o
+--- a/drivers/net/datapath/gswip/mac/include/gswss_mac_api.h
++++ b/drivers/net/datapath/gswip/mac/include/gswss_mac_api.h
+@@ -14,30 +14,30 @@
+ #include <xgmac_common.h>
+ #include <gswss_api.h>
+ 
+-#define MAC_IF_CFG(idx)			(0x1200 + ((idx - MAC_2) * (0x100)))
+-#define MAC_OP_CFG(idx)			(0x1204 + ((idx - MAC_2) * (0x100)))
+-#define MAC_MTU_CFG(idx)		(0x1208 + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_CFG(idx)		(0x120C + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_HD0_CFG(idx)		(0x1220 + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_HD1_CFG(idx)		(0x1224 + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_HD2_CFG(idx)		(0x1228 + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_HD3_CFG(idx)		(0x122C + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_HD4_CFG(idx)		(0x1230 + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_HD5_CFG(idx)		(0x1234 + ((idx - MAC_2) * (0x100)))
+-#define MAC_GINT_HD6_CFG(idx)		(0x1238 + ((idx - MAC_2) * (0x100)))
+-#define LMAC_CNT_LSB(idx)		(0x1240 + ((idx - MAC_2) * (0x100)))
+-#define LMAC_CNT_MSB(idx)		(0x1244 + ((idx - MAC_2) * (0x100)))
+-#define LMAC_CNT_ACC(idx)		(0x1248 + ((idx - MAC_2) * (0x100)))
+-#define MAC_TXTS_0(idx)			(0x1250 + ((idx - MAC_2) * (0x100)))
+-#define MAC_TXTS_1(idx)			(0x1254 + ((idx - MAC_2) * (0x100)))
+-#define MAC_TXTS_2(idx)			(0x1258 + ((idx - MAC_2) * (0x100)))
+-#define MAC_TXTS_3(idx)			(0x125C + ((idx - MAC_2) * (0x100)))
+-#define MAC_TXTS_CIC(idx)		(0x1260 + ((idx - MAC_2) * (0x100)))
+-#define MAC_TXTS_ACC(idx)		(0x1264 + ((idx - MAC_2) * (0x100)))
+-#define PHY_MODE(idx)			(0x1270 + ((idx - MAC_2) * (0x100)))
+-#define PHY_STAT(idx)			(0x1274 + ((idx - MAC_2) * (0x100)))
+-#define ANEG_EEE(idx)			(0x1278 + ((idx - MAC_2) * (0x100)))
+-#define XGMAC_CTRL(idx)			(0x1280 + ((idx - MAC_2) * (0x100)))
++#define MAC_IF_CFG(idx)			(0x1200 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_OP_CFG(idx)			(0x1204 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_MTU_CFG(idx)		(0x1208 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_CFG(idx)		(0x120C + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_HD0_CFG(idx)		(0x1220 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_HD1_CFG(idx)		(0x1224 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_HD2_CFG(idx)		(0x1228 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_HD3_CFG(idx)		(0x122C + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_HD4_CFG(idx)		(0x1230 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_HD5_CFG(idx)		(0x1234 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_GINT_HD6_CFG(idx)		(0x1238 + ((idx - MAC_IDX_2) * (0x100)))
++#define LMAC_CNT_LSB(idx)		(0x1240 + ((idx - MAC_IDX_2) * (0x100)))
++#define LMAC_CNT_MSB(idx)		(0x1244 + ((idx - MAC_IDX_2) * (0x100)))
++#define LMAC_CNT_ACC(idx)		(0x1248 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_TXTS_0(idx)			(0x1250 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_TXTS_1(idx)			(0x1254 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_TXTS_2(idx)			(0x1258 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_TXTS_3(idx)			(0x125C + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_TXTS_CIC(idx)		(0x1260 + ((idx - MAC_IDX_2) * (0x100)))
++#define MAC_TXTS_ACC(idx)		(0x1264 + ((idx - MAC_IDX_2) * (0x100)))
++#define PHY_MODE(idx)			(0x1270 + ((idx - MAC_IDX_2) * (0x100)))
++#define PHY_STAT(idx)			(0x1274 + ((idx - MAC_IDX_2) * (0x100)))
++#define ANEG_EEE(idx)			(0x1278 + ((idx - MAC_IDX_2) * (0x100)))
++#define XGMAC_CTRL(idx)			(0x1280 + ((idx - MAC_IDX_2) * (0x100)))
+ 
+ #define MAC_IF_CFG_ADAP_RES_POS		15
+ #define MAC_IF_CFG_ADAP_RES_WIDTH	1
+--- a/drivers/net/datapath/gswip/mac/include/lmac_api.h
++++ b/drivers/net/datapath/gswip/mac/include/lmac_api.h
+@@ -29,18 +29,18 @@
+ #define REG_LMAC_CNT_LSB		0x328
+ #define REG_LMAC_CNT_MSB		0x32C
+ #define REG_LMAC_CNT_ACC		0x330
+-#define MAC_PSTAT(idx)			(0x400 + ((idx - MAC_2) * (0x30)))
+-#define MAC_PISR(idx)			(0x404 + ((idx - MAC_2) * (0x30)))
+-#define MAC_PIER(idx)			(0x408 + ((idx - MAC_2) * (0x30)))
+-#define MAC_CTRL0(idx)			(0x40C + ((idx - MAC_2) * (0x30)))
+-#define MAC_CTRL1(idx)			(0x410 + ((idx - MAC_2) * (0x30)))
+-#define MAC_CTRL2(idx)			(0x414 + ((idx - MAC_2) * (0x30)))
+-#define MAC_CTRL3(idx)			(0x418 + ((idx - MAC_2) * (0x30)))
+-#define MAC_CTRL4(idx)			(0x41C + ((idx - MAC_2) * (0x30)))
+-#define MAC_CTRL5(idx)			(0x420 + ((idx - MAC_2) * (0x30)))
+-#define MAC_TESTEN(idx)			(0x42C + ((idx - MAC_2) * (0x30)))
+-#define MAC_LPITIMER0(idx)		(0x424 + ((idx - MAC_2) * (0x30)))
+-#define MAC_LPITIMER1(idx)		(0x428 + ((idx - MAC_2) * (0x30)))
++#define MAC_PSTAT(idx)			(0x400 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_PISR(idx)			(0x404 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_PIER(idx)			(0x408 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_CTRL0(idx)			(0x40C + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_CTRL1(idx)			(0x410 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_CTRL2(idx)			(0x414 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_CTRL3(idx)			(0x418 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_CTRL4(idx)			(0x41C + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_CTRL5(idx)			(0x420 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_TESTEN(idx)			(0x42C + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_LPITIMER0(idx)		(0x424 + ((idx - MAC_IDX_2) * (0x30)))
++#define MAC_LPITIMER1(idx)		(0x428 + ((idx - MAC_IDX_2) * (0x30)))
+ 
+ #define MAC_CTRL0_GMII_POS      0
+ #define MAC_CTRL0_GMII_WIDTH      2
+@@ -312,7 +312,7 @@ int lmac_set_loopback(void *pdev, u32 va
+ int lmac_set_txer(void *pdev, u32 val);
+ int lmac_set_lpimonitor_mode(void *pdev, u32 val);
+ int lmac_set_pauseframe_samode(void *pdev, u32 val);
+-int lmac_set_pauseframe_addr(void *pdev, u8 *mac_addr);
++int lmac_set_pauseframe_addr(void *pdev, const u8 *mac_addr);
+ int lmac_set_int(void *pdev, u32 val);
+ int lmac_set_event_int(void *pdev, u32 evnt, u32 val);
+ 
+--- a/drivers/net/datapath/gswip/mac/include/mac_cfg.h
++++ b/drivers/net/datapath/gswip/mac/include/mac_cfg.h
+@@ -72,6 +72,7 @@ int mac_int_enable(void *pdev);
+ int mac_int_disable(void *pdev);
+ 
+ int mac_oper_cfg(void *pdev, MAC_OPER_CFG oper);
++int mac_get_oper_cfg(void *pdev, MAC_OPER_CFG oper);
+ int xgmac_cfg_main(GSW_MAC_Cli_t *params);
+ 
+ int mac_eip160_prepare(void *pdev, struct mac_eip160_ops *eip160);
+--- a/drivers/net/datapath/gswip/mac/include/xgmac.h
++++ b/drivers/net/datapath/gswip/mac/include/xgmac.h
+@@ -72,9 +72,9 @@
+ 
+ #define MHZ_TO_HZ(val)			((val) * 1000000)
+ 
+-#define XGMAC_CTRL_REG(idx)		(0x1298 + ((idx - MAC_2) * 0x100))
+-#define XGMAC_DATA1_REG(idx)		(0x1294 + ((idx - MAC_2) * 0x100))
+-#define XGMAC_DATA0_REG(idx)		(0x1290 + ((idx - MAC_2) * 0x100))
++#define XGMAC_CTRL_REG(idx)		(0x1298 + ((idx - MAC_IDX_2) * 0x100))
++#define XGMAC_DATA1_REG(idx)		(0x1294 + ((idx - MAC_IDX_2) * 0x100))
++#define XGMAC_DATA0_REG(idx)		(0x1290 + ((idx - MAC_IDX_2) * 0x100))
+ 
+ /* MAC register offsets */
+ #define MAC_TX_CFG			0x0000
+@@ -998,7 +998,7 @@ int xgmac_set_xgmii_2500_speed(void *pde
+ int xgmac_set_xgmii_speed(void *pdev);
+ int xgmac_set_promiscuous_mode(void *pdev, u32 val);
+ int xgmac_set_all_multicast_mode(void *pdev, u32 val);
+-int xgmac_set_mac_address(void *pdev, u8 *mac_addr);
++int xgmac_set_mac_address(void *pdev, const u8 *mac_addr);
+ int xgmac_set_checksum_offload(void *pdev, u32 val);
+ int xgmac_set_tstamp_addend(void *pdev, u32 tstamp_addend);
+ int xgmac_ptp_per_out_en(void *pdev, u64 interval, u64 width, u64 start, u64 phase);
+@@ -1055,6 +1055,7 @@ int xgmac_get_stats(void *pdev);
+ int xgmac_get_tx_cfg(void *pdev);
+ int xgmac_get_counters_cfg(void *pdev);
+ int xgmac_get_fifo_size(void *pdev);
++int xgmac_get_fifo_space_left(void *pdev);
+ int xgmac_get_flow_control_threshold(void *pdev);
+ int xgmac_get_mtl_rx_flow_ctl(void *pdev);
+ int xgmac_get_mtl_tx(void *pdev);
+--- a/drivers/net/datapath/gswip/mac/include/xgmac_ptp.h
++++ b/drivers/net/datapath/gswip/mac/include/xgmac_ptp.h
+@@ -86,9 +86,9 @@ int xgmac_get_hwts(void *pdev, struct if
+ int xgmac_ptp_init(void *pdev);
+ void xgmac_ptp_remove(void *pdev);
+ void xgmac_config_timer_reg(void *pdev, u32 mac_tscr);
+-int xgmac_ptp_tx_work(struct work_struct *work);
++void xgmac_ptp_tx_work(struct work_struct *work);
+ int xgmac_get_ts_info(void *pdev,
+-		      struct ethtool_ts_info *ts_info);
++		      struct kernel_ethtool_ts_info *ts_info);
+ #endif
+ 
+ 
+--- a/drivers/net/datapath/gswip/mac/src/lmac_api.c
++++ b/drivers/net/datapath/gswip/mac/src/lmac_api.c
+@@ -144,7 +144,7 @@ int lmac_set_int(void *pdev, u32 val)
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	u32 lmac_ier = LMAC_RGRD(pdata, LMAC_IER);
+ 
+-	SET_N_BITS(lmac_ier, (pdata->mac_idx - MAC_2), LMAC_IER_MAC2_WIDTH, val);
++	SET_N_BITS(lmac_ier, (pdata->mac_idx - MAC_IDX_2), LMAC_IER_MAC2_WIDTH, val);
+ 
+ 	//mac_dbg("LMAC %d Interrupt : %s\n", pdata->mac_idx,
+ 	//	   val ? "ENABLED" : "DISABLED");
+@@ -232,7 +232,7 @@ int lmac_get_int(void *pdev)
+ 	u32 lmac_isr = LMAC_RGRD(pdata, LMAC_ISR);
+ 	u32 val = 0, mac_idx = 0;
+ 
+-	mac_idx = pdata->mac_idx - MAC_2;
++	mac_idx = pdata->mac_idx - MAC_IDX_2;
+ 	val = GET_N_BITS(lmac_isr, mac_idx, LMAC_ISR_MAC2_WIDTH);
+ 
+ 	return val;
+@@ -517,7 +517,7 @@ int lmac_set_pauseframe_samode(void *pde
+ 	return 0;
+ }
+ 
+-int lmac_set_pauseframe_addr(void *pdev, u8 *mac_addr)
++int lmac_set_pauseframe_addr(void *pdev, const u8 *mac_addr)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	u16 mac_addr_0 = 0, mac_addr_1 = 0, mac_addr_2;
+--- a/drivers/net/datapath/gswip/mac/src/mac_cfg.c
++++ b/drivers/net/datapath/gswip/mac/src/mac_cfg.c
+@@ -118,7 +118,7 @@ int mac_get_flowctrl(void *pdev)
+ 	return flow_ctrl;
+ }
+ 
+-int mac_get_stat_flowctrl(void *pdev)
++static int mac_get_stat_flowctrl(void *pdev)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	u32 flow_ctrl_tx, flow_ctrl_rx, flow_ctrl = GSW_FLOW_AUTO;
+@@ -307,7 +307,7 @@ int mac_get_duplex(void *pdev)
+ 	return val;
+ }
+ 
+-int mac_get_stat_duplex(void *pdev)
++static int mac_get_stat_duplex(void *pdev)
+ {
+ 	int val = 0;
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+@@ -578,7 +578,7 @@ int mac_get_speed(void *pdev)
+ 	return mac_speed;
+ }
+ 
+-int mac_get_stat_speed(void *pdev)
++static int mac_get_stat_speed(void *pdev)
+ {
+ 	int mac_speed;
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+@@ -657,7 +657,7 @@ int mac_get_linksts(void *pdev)
+ 	return linksts;
+ }
+ 
+-int mac_get_stat_linksts(void *pdev)
++static int mac_get_stat_linksts(void *pdev)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	int linksts;
+@@ -936,7 +936,7 @@ static int mac_set_sptag(void *pdev, u8
+ 	return 0;
+ }
+ 
+-static int mac_set_macaddr(void *pdev, u8 *mac_addr)
++static int mac_set_macaddr(void *pdev, const u8 *mac_addr)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 
+@@ -1111,7 +1111,7 @@ int mac_disable_ts(void *pdev)
+ 	return 0;
+ }
+ 
+-int mac_get_int_sts(void *pdev)
++static int mac_get_int_sts(void *pdev)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	int val = 0;
+@@ -1281,7 +1281,7 @@ int mac_init(void *pdev)
+ 
+ #if defined(UPTIME) && UPTIME
+ 
+-	if (pdata->mac_idx == MAC_2)
++	if (pdata->mac_idx == MAC_IDX_2)
+ 		xgmac_set_hwtstamp_settings(pdev, 1, 1);
+ 
+ #endif
+@@ -1474,7 +1474,7 @@ int mac_int_disable(void *pdev)
+ 	return 0;
+ }
+ 
+-int mac_irq_event_enable(void *pdev, GSW_Irq_Op_t *irq)
++static int mac_irq_event_enable(void *pdev, GSW_Irq_Op_t *irq)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 
+@@ -1499,7 +1499,7 @@ int mac_irq_event_enable(void *pdev, GSW
+ 	return 0;
+ }
+ 
+-int mac_irq_event_disable(void *pdev, GSW_Irq_Op_t *irq)
++static int mac_irq_event_disable(void *pdev, GSW_Irq_Op_t *irq)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 
+@@ -1575,7 +1575,7 @@ static void xgmac_lsi_isr_hdlr(void *pde
+ 	}
+ }
+ 
+-int mac_irq_clr(void *pdev, u32 event)
++static int mac_irq_clr(void *pdev, u32 event)
+ {
+ 	switch (event) {
+ 	case XGMAC_PMT_EVNT:
+@@ -1678,7 +1678,7 @@ static int mac_offload_mac_check(void *p
+ 	if (!pdata)
+ 		return -EINVAL;
+ 
+-	if (pdata->mac_idx < MAC_2 || pdata->mac_idx > MAC_4) {
++	if (pdata->mac_idx < MAC_IDX_2 || pdata->mac_idx > MAC_IDX_4) {
+ 		pr_info("MACSEC not support offload mac");
+ 		ret = -EINVAL;
+ 	}
+--- a/drivers/net/datapath/gswip/mac/src/mac_cli.c
++++ b/drivers/net/datapath/gswip/mac/src/mac_cli.c
+@@ -109,7 +109,8 @@ static int cli_mdio_rd(void *pdev, u32 d
+ 	dev_adr &= 0x1F;
+ 	phy_reg &= 0xFFFF;
+ 	if (dev_adr)
+-		phy_reg |= MII_ADDR_C45 | (dev_adr << 16);
++		return mdiobus_c45_read(priv_data->mii, phy_id, dev_adr,
++					phy_reg);
+ 	return mdiobus_read(priv_data->mii, phy_id, phy_reg);
+ #else
+ 	return xgmac_mdio_single_rd(pdev, dev_adr, phy_id, phy_reg);
+@@ -129,7 +130,8 @@ static int cli_mdio_wr(void *pdev)
+ 	dev_adr = pdata->val[0] & 0x1F;
+ 	phy_reg = pdata->val[2] & 0xFFFF;
+ 	if (dev_adr)
+-		phy_reg |= MII_ADDR_C45 | (dev_adr << 16);
++		return mdiobus_c45_write(priv_data->mii, pdata->val[1],
++					 dev_adr, phy_reg, pdata->val[3]);
+ 	return mdiobus_write(priv_data->mii, pdata->val[1], phy_reg,
+ 			     pdata->val[3]);
+ #else
+--- a/drivers/net/datapath/gswip/mac/src/mac_drv.c
++++ b/drivers/net/datapath/gswip/mac/src/mac_drv.c
+@@ -42,7 +42,7 @@ static irqreturn_t mac_isr(int irq, void
+ 	for (i = 0; i < max_mac; i++) {
+ 		task_sched = 0;
+ 
+-		mac_ops = gsw_get_mac_ops(devid, (i + MAC_2));
++		mac_ops = gsw_get_mac_ops(devid, (i + MAC_IDX_2));
+ 		if (!mac_ops)
+ 			return IRQ_HANDLED;
+ 
+@@ -129,7 +129,7 @@ static int mac_irq_init(struct mac_prv_d
+ 		return -1;
+ 	}
+ 
+-	if (pdata->mac_idx == MAC_2) {
++	if (pdata->mac_idx == MAC_IDX_2) {
+ 		ret = request_irq(pdata->irq_num, mac_isr, 0, "gsw_mac", NULL);
+ 
+ 		if (ret) {
+@@ -173,7 +173,7 @@ static int mac_probe(struct platform_dev
+ 			return -1;
+ 		}
+ 
+-		if (pdata->mac_idx == MAC_2)
++		if (pdata->mac_idx == MAC_IDX_2)
+ 			base[i] = devm_ioremap_resource(&pdev->dev, res[i]);
+ 	}
+ 
+@@ -300,15 +300,13 @@ static int mac_probe(struct platform_dev
+ 	return 0;
+ }
+ 
+-static int mac_remove(struct platform_device *pdev)
++static void mac_remove(struct platform_device *pdev)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(platform_get_drvdata(pdev));
+ 
+ 	pdata->ops.exit(&pdata->ops);
+ 
+ 	clk_disable_unprepare(pdata->ker_ptp_clk);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id gsw_mac_match[] = {
+--- a/drivers/net/datapath/gswip/mac/src/mac_tx_fifo.c
++++ b/drivers/net/datapath/gswip/mac/src/mac_tx_fifo.c
+@@ -59,7 +59,7 @@ int fifo_entry_add(void *pdev, u8 ttse,
+ 
+ 	if (f_entry->ttse || f_entry->ostc || f_entry->ostpa || f_entry->cic) {
+ 		/* if previously there was a timer running, and timeout */
+-		del_timer_sync(&f_entry->timer);
++		timer_delete_sync(&f_entry->timer);
+ 	}
+ 
+ #endif
+@@ -99,7 +99,7 @@ int fifo_entry_del(void *pdev, u32 rec_i
+ 
+ #ifdef __KERNEL__
+ 	/* Delete timer */
+-	del_timer_sync(&f_entry->timer);
++	timer_delete_sync(&f_entry->timer);
+ 	f_entry->timer.expires = 0;
+ #endif
+ 	f_entry->ttse = 0;
+@@ -148,7 +148,7 @@ void fifo_isr_handler(void *pdev)
+ 	}
+ }
+ 
+-u32 timer_in_sec(u32 jiffies)
++static u32 timer_in_sec(u32 jiffies)
+ {
+ #ifdef __KERNEL__
+ 	return ((jiffies + HZ / 2) / HZ);
+@@ -220,7 +220,7 @@ static void fifo_entry_timeout(struct ti
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4,15,0)
+ 	struct mac_fifo_entry *f_entry  = (struct mac_fifo_entry *)data;
+ #else
+-	struct mac_fifo_entry *f_entry  = from_timer(f_entry, data, timer);
++	struct mac_fifo_entry *f_entry  = timer_container_of(f_entry, data, timer);
+ #endif
+ 
+ 	/* Mark this Fifo entry can be used again */
+--- a/drivers/net/datapath/gswip/mac/src/macsec_drv.c
++++ b/drivers/net/datapath/gswip/mac/src/macsec_drv.c
+@@ -94,9 +94,8 @@ static int eip160_macsec_probe(struct pl
+ 	return 0;
+ }
+ 
+-static int eip160_macsec_release(struct platform_device *pdev)
++static void eip160_macsec_release(struct platform_device *pdev)
+ {
+-	return 0;
+ }
+ 
+ static const struct of_device_id eip160_macsec_match[] = {
+--- a/drivers/net/datapath/gswip/mac/src/xgmac_mac_api.c
++++ b/drivers/net/datapath/gswip/mac/src/xgmac_mac_api.c
+@@ -521,7 +521,7 @@ int xgmac_set_all_multicast_mode(void *p
+  * The MAC uses this field for filtering the received packets and inserting
+  * the MAC address in the Transmit Flow Control (Pause) Packets.
+  */
+-int xgmac_set_mac_address(void *pdev, u8 *mac_addr)
++int xgmac_set_mac_address(void *pdev, const u8 *mac_addr)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	u32 mac_addr_hi = 0, mac_addr_lo = 0;
+@@ -1196,7 +1196,7 @@ int xgmac_set_tstamp_addend(void *pdev,
+ 	return 0;
+ }
+ 
+-void xgmac_set_flex_train_start_time(void *pdev, u64 start_time64)
++static void xgmac_set_flex_train_start_time(void *pdev, u64 start_time64)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	u32 sec, nsec;
+@@ -1217,7 +1217,7 @@ void xgmac_set_flex_train_start_time(voi
+ 	}
+ }
+ 
+-void xgmac_set_flex_train_stop_time(void *pdev, u64 stop_time64)
++static void xgmac_set_flex_train_stop_time(void *pdev, u64 stop_time64)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	u32 sec, nsec;
+@@ -1245,7 +1245,7 @@ void xgmac_set_flex_train_stop_time(void
+ 	}
+ }
+ 
+-void xgmac_start_flex_train(void *pdev)
++static void xgmac_start_flex_train(void *pdev)
+ {
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+ 	u64 stime_nsec64;
+--- a/drivers/net/datapath/gswip/mac/src/xgmac_main.c
++++ b/drivers/net/datapath/gswip/mac/src/xgmac_main.c
+@@ -86,13 +86,13 @@ void xgmac_init_pdata(struct mac_prv_dat
+ {
+ #ifdef __KERNEL__
+ 	memset(pdata, 0, sizeof(struct mac_prv_data));
+-	pdata->mac_idx = idx + MAC_2;
++	pdata->mac_idx = idx + MAC_IDX_2;
+ #else
+ 
+ 	if (idx == -1)
+-		pdata->mac_idx = (pdata - &prv_data[0]) + MAC_2;
++		pdata->mac_idx = (pdata - &prv_data[0]) + MAC_IDX_2;
+ 	else
+-		pdata->mac_idx = idx + MAC_2;
++		pdata->mac_idx = idx + MAC_IDX_2;
+ 
+ #endif
+ 
+--- a/drivers/net/datapath/gswip/mac/src/xgmac_mdio.c
++++ b/drivers/net/datapath/gswip/mac/src/xgmac_mdio.c
+@@ -446,11 +446,11 @@ int xgmac_mdio_get_int_sts(void *pdev)
+  *
+  * \return 0 on success and -ve number on failure.
+  */
+-static int xgmac_mdio_read(struct mii_bus *bus, int phyadr, int phyreg)
++static int xgmac_mdio_rd(struct mii_bus *bus, u32 cl22, int phyadr,
++			 int devadr, int phyreg)
+ {
+ 	struct mac_ops *pdev = bus->priv;
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+-	u32 cl22 = (phyreg & MII_ADDR_C45) ? 0 : 1;
+ 	int phydata;
+ 
+ 	mac_dbg("XGMAC %d: MDIO Read phyadr = %d, phyreg = %d\n",
+@@ -459,7 +459,7 @@ static int xgmac_mdio_read(struct mii_bu
+ 	spin_lock_bh(&pdata->mdio_bus_lock);
+ 	mdio_set_clause(pdev, cl22, phyadr);
+ 
+-	phydata = xgmac_mdio_single_rd(pdev, (phyreg >> 16) & 0x1F, phyadr,
++	phydata = xgmac_mdio_single_rd(pdev, devadr & 0x1F, phyadr,
+ 				       phyreg & 0xFFFF);
+ 	spin_unlock_bh(&pdata->mdio_bus_lock);
+ 
+@@ -469,6 +469,17 @@ static int xgmac_mdio_read(struct mii_bu
+ 	return phydata;
+ }
+ 
++static int xgmac_mdio_read(struct mii_bus *bus, int phyadr, int phyreg)
++{
++	return xgmac_mdio_rd(bus, 1, phyadr, 0, phyreg);
++}
++
++static int xgmac_mdio_read_c45(struct mii_bus *bus, int phyadr, int devadr,
++			       int phyreg)
++{
++	return xgmac_mdio_rd(bus, 0, phyadr, devadr, phyreg);
++}
++
+ /* API to write MII PHY register
+  * \details This API is expected to write MII registers with the value being
+  * passed as the last argument which is done in write_phy_regs API
+@@ -481,18 +492,17 @@ static int xgmac_mdio_read(struct mii_bu
+  *
+  * \return 0 on success and -ve number on failure.
+  */
+-static int xgmac_mdio_write(struct mii_bus *bus, int phyadr, int phyreg,
+-			    u16 phydata)
++static int xgmac_mdio_wr(struct mii_bus *bus, u32 cl22, int phyadr,
++			 int devadr, int phyreg, u16 phydata)
+ {
+ 	struct mac_ops *pdev = bus->priv;
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+-	u32 cl22 = (phyreg & MII_ADDR_C45) ? 0 : 1;
+ 	int ret = 0;
+ 
+ 	spin_lock_bh(&pdata->mdio_bus_lock);
+ 	mdio_set_clause(pdev, cl22, phyadr);
+ 
+-	xgmac_mdio_single_wr(pdev, (phyreg >> 16) & 0x1F, phyadr,
++	xgmac_mdio_single_wr(pdev, devadr & 0x1F, phyadr,
+ 			     phyreg & 0xFFFF, phydata);
+ 	spin_unlock_bh(&pdata->mdio_bus_lock);
+ 
+@@ -503,6 +513,18 @@ static int xgmac_mdio_write(struct mii_b
+ 	return ret;
+ }
+ 
++static int xgmac_mdio_write(struct mii_bus *bus, int phyadr, int phyreg,
++			    u16 phydata)
++{
++	return xgmac_mdio_wr(bus, 1, phyadr, 0, phyreg, phydata);
++}
++
++static int xgmac_mdio_write_c45(struct mii_bus *bus, int phyadr, int devadr,
++				int phyreg, u16 phydata)
++{
++	return xgmac_mdio_wr(bus, 0, phyadr, devadr, phyreg, phydata);
++}
++
+ static int xgmac_mdio_reset(struct mii_bus *bus)
+ {
+ 	struct device *dev = bus->parent;
+@@ -608,6 +630,8 @@ int xgmac_mdio_register(void *pdev)
+ 	new_bus->name = "xgmac_phy";
+ 	new_bus->read = xgmac_mdio_read;
+ 	new_bus->write = xgmac_mdio_write;
++	new_bus->read_c45 = xgmac_mdio_read_c45;
++	new_bus->write_c45 = xgmac_mdio_write_c45;
+ 	new_bus->reset = xgmac_mdio_reset;
+ 	snprintf(new_bus->id, MII_BUS_ID_SIZE, "%s-%x", new_bus->name,
+ 		 pdata->mac_idx);
+--- a/drivers/net/datapath/gswip/mac/src/xgmac_ptp.c
++++ b/drivers/net/datapath/gswip/mac/src/xgmac_ptp.c
+@@ -48,7 +48,7 @@
+ #define AUX_TRIG_0 1
+ #define AUX_TRIG_1 2
+ 
+-static int xgmac_adj_freq(struct ptp_clock_info *ptp, s32 ppb);
++static int xgmac_adj_fine(struct ptp_clock_info *ptp, long scaled_ppm);
+ static int xgmac_adj_time(struct ptp_clock_info *ptp, s64 delta);
+ static int xgmac_get_time(struct ptp_clock_info *ptp,
+ 			  struct timespec64 *ts);
+@@ -98,11 +98,12 @@ void xgmac_config_timer_reg(void *pdev,
+ /* API to adjust the frequency of hardware clock.
+  * delta - desired period change.
+  */
+-static int xgmac_adj_freq(struct ptp_clock_info *ptp, s32 ppb)
++static int xgmac_adj_fine(struct ptp_clock_info *ptp, long scaled_ppm)
+ {
+ 	struct mac_prv_data *pdata =
+ 		container_of(ptp, struct mac_prv_data, ptp_clk_info);
+ 	struct mac_ops *hw_if = &pdata->ops;
++	s32 ppb = scaled_ppm_to_ppb(scaled_ppm);
+ 	u64 adj, diff;
+ 	u32 addend;
+ 
+@@ -408,7 +409,7 @@ int xgmac_tx_hwts(void *pdev, struct sk_
+  *  Get the TX'ted Timestamp and pass it to upper app
+  *  and free the skb
+  */
+-int xgmac_ptp_tx_work(struct work_struct *work)
++void xgmac_ptp_tx_work(struct work_struct *work)
+ {
+ 	struct mac_prv_data *pdata =
+ 		container_of(work, struct mac_prv_data, ptp_tx_work);
+@@ -424,7 +425,7 @@ int xgmac_ptp_tx_work(struct work_struct
+ 
+ 	if (!pdata->ptp_tx_skb) {
+ 		pr_debug("No PTP packet transferred out from device\n");
+-		return -1;
++		return;
+ 	}
+ 
+ 	if (!tstamp) {
+@@ -438,14 +439,12 @@ int xgmac_ptp_tx_work(struct work_struct
+ 	/* pass tstamp from HW to network stack fr 2 step */
+ 	tx_hwtstamp(pdata, &shhwtstamp);
+ 
+-	return 1;
++	return;
+ 
+ schedule_later:
+ 
+ 	/* reschedule to check later */
+ 	schedule_work(&pdata->ptp_tx_work);
+-
+-	return 1;
+ }
+ 
+ /* =========================== RX TIMESTAMP =========================== */
+@@ -748,7 +747,7 @@ int xgmac_ptp_init(void *pdev)
+ 	/* Initialize the work queue, this is needed for 2 step timestamp
+ 	 * process
+ 	 */
+-	INIT_WORK(&pdata->ptp_tx_work, (work_func_t)xgmac_ptp_tx_work);
++	INIT_WORK(&pdata->ptp_tx_work, xgmac_ptp_tx_work);
+ 
+ 	ret = xgmac_ptp_register(pdev);
+ 
+@@ -796,7 +795,7 @@ static int get_ext_ref_time(struct mac_p
+ #endif
+ 
+ int xgmac_get_ts_info(void *pdev,
+-		      struct ethtool_ts_info *ts_info)
++		      struct kernel_ethtool_ts_info *ts_info)
+ {
+ #ifdef CONFIG_PTP_1588_CLOCK
+ 	struct mac_prv_data *pdata = GET_MAC_PDATA(pdev);
+@@ -851,7 +850,7 @@ static int xgmac_ptp_register(void *pdev
+ 	info->max_adj = MAX_FREQ_ADJUSTMENT;
+ 	info->n_ext_ts = N_EXT_TS;
+ 	info->n_per_out = hw_feat->pps_out_num;
+-	info->adjfreq = xgmac_adj_freq;
++	info->adjfine = xgmac_adj_fine;
+ 	info->adjtime = xgmac_adj_time;
+ 	info->gettime64 = xgmac_get_time;
+ 	info->settime64 = xgmac_set_time;
+--- a/drivers/net/datapath/gswip/switchcore/Makefile
++++ b/drivers/net/datapath/gswip/switchcore/Makefile
+@@ -4,7 +4,7 @@
+ 
+ obj-$(CONFIG_MXL_ETHSW_API) += drv_switch_api.o
+ 
+-ccflags-y += -I$(srctree)/$(src)/include -I$(srctree)/$(src)/../mac/include/ -I$(srctree)/$(src)/../macsec/ -Wimplicit-fallthrough
++ccflags-y += -I$(src)/include -I$(src)/../mac/include/ -I$(src)/../macsec/ -Wimplicit-fallthrough
+ 
+ drv_switch_api-objs := src/gsw_ioctl_wrapper.o
+ drv_switch_api-objs += src/gsw_init.o
+--- a/drivers/net/datapath/gswip/switchcore/include/gsw_init.h
++++ b/drivers/net/datapath/gswip/switchcore/include/gsw_init.h
+@@ -198,6 +198,9 @@ void gsw_w32_raw(void *cdev, short offse
+ void gsw_ext_r32(void *cdev, short offset, short shift, short size, u32 *value);
+ void gsw_ext_w32(void *cdev, short offset, short shift, short size, u32 value);
+ int gsw_mdio_alloc(struct platform_device *pdev);
++void gsw_mdio_free(void *pdev);
++int GSW_SMDIO_DataRead(void *cdev, GSW_MDIO_data_t *pPar);
++int GSW_SMDIO_DataWrite(void *cdev, GSW_MDIO_data_t *pPar);
+ void grx550_misc_config(ethsw_api_dev_t *gswdev);
+ #endif
+ 
+--- a/drivers/net/datapath/gswip/switchcore/include/gsw_pae.h
++++ b/drivers/net/datapath/gswip/switchcore/include/gsw_pae.h
+@@ -143,6 +143,7 @@ typedef struct {
+ } ltq_rt_table_t;
+ 
+ int rt_table_init(void);
++int find_ip_tbl_entry(rt_table_handle_t *tm, riptbl_t *rpar);
+ int gsw_r_init(void);
+ 
+ 
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_debug.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_debug.c
+@@ -162,9 +162,9 @@ GSW_return_t GSW_Debug_RMON_Port_Get(voi
+ 					 * in case of pce bypass
+ 					 */
+ 					if (gswdev->gsw_mode & BIT(1))
+-						mac_upbound = MAC_8;
++						mac_upbound = MAC_IDX_8;
+ 					else
+-						mac_upbound = MAC_10;
++						mac_upbound = MAC_IDX_10;
+ 
+ 					mac_id = gswdev->ctpportconfig_idx[PortId].AssociatedLogicalPort;
+ 					if (mac_id >= gswdev->tpnum)
+@@ -180,7 +180,7 @@ GSW_return_t GSW_Debug_RMON_Port_Get(voi
+ 					if (!ret && qos_qport.bEnableIngressPceBypass &&
+ 					    ctp_port_assign.nFirstCtpPortId == PortId) {
+ 						if (VRSN_CMP(gswdev->gipver, LTQ_GSWIP_3_2) >= 0 &&
+-						    (mac_id >= MAC_2 && mac_id <= mac_upbound)) {
++						    (mac_id >= MAC_IDX_2 && mac_id <= mac_upbound)) {
+ 							/* Get from XGMAC */
+ 							struct mac_rmon *rmon = NULL;
+ 							struct mac_ops *ops = NULL;
+@@ -1294,7 +1294,7 @@ GSW_return_t GSW_XgmacCfg(void *cdev, GS
+ 		return GSW_statusErr;
+ 	}
+ 
+-	ops = gsw_get_mac_ops(0, MAC_2);
++	ops = gsw_get_mac_ops(0, MAC_IDX_2);
+ 
+ 	if (!ops) {
+ 		pr_err("%s:%s:%d", __FILE__, __func__, __LINE__);
+@@ -1351,7 +1351,7 @@ GSW_return_t GSW_LmacCfg(void *cdev, GSW
+ 		return GSW_statusErr;
+ 	}
+ 
+-	ops = gsw_get_mac_ops(0, MAC_2);
++	ops = gsw_get_mac_ops(0, MAC_IDX_2);
+ 
+ 	if (!ops) {
+ 		pr_err("%s:%s:%d", __FILE__, __func__, __LINE__);
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_defconf.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_defconf.c
+@@ -174,34 +174,34 @@ int gsw_get_def_pce_qmap(struct core_ops
+ /* Default GSWIP PCE-Bypass Path Q-Map */
+ static struct _gsw_bypass_path gsw31_bypass_path[] = {
+ 	/*EG_MPID	EXT	SUBIF	QID	RDR_LPID */
+-	{ MAC_2,	0,	X,	16,	MAC_2},
+-	{ MAC_2,	1,	X,	27,	PMAC_0},
+-	{ MAC_3,	0,	0,	0,	MAC_3},
+-	{ MAC_4,	0,	8,	8,	MAC_4},
+-	{ MAC_3,	1,	X,	27,	PMAC_0},
+-	{ MAC_4,	1,	X,	27,	PMAC_0},
++	{ MAC_IDX_2,	0,	X,	16,	MAC_IDX_2},
++	{ MAC_IDX_2,	1,	X,	27,	PMAC_0},
++	{ MAC_IDX_3,	0,	0,	0,	MAC_IDX_3},
++	{ MAC_IDX_4,	0,	8,	8,	MAC_IDX_4},
++	{ MAC_IDX_3,	1,	X,	27,	PMAC_0},
++	{ MAC_IDX_4,	1,	X,	27,	PMAC_0},
+ };
+ 
+ static struct _gsw_bypass_path gsw32_bypass_path[] = {
+ 	/*EG_MPID	EXT	SUBIF	QID	RDR_LPID */
+-	{ MAC_2,	0,	X,	18,	MAC_2},
+-	{ MAC_3,	0,	0,	19,	MAC_3},
+-	{ MAC_4,	0,	8,	20,	MAC_4},
+-	{ MAC_5,	0,	X,	21,	MAC_5},
+-	{ MAC_6,	0,	X,	22,	MAC_6},
+-	{ MAC_7,	0,	X,	23,	MAC_7},
+-	{ MAC_8,	0,	X,	24,	MAC_8},
+-	{ MAC_9,	0,	X,	25,	MAC_9},
+-	{ MAC_10,	0,	X,	26,	MAC_10},
+-	{ MAC_2,	1,	X,	11,	PMAC_2},
+-	{ MAC_3,	1,	X,	11,	PMAC_2},
+-	{ MAC_4,	1,	X,	11,	PMAC_2},
+-	{ MAC_5,	1,	X,	11,	PMAC_2},
+-	{ MAC_6,	1,	X,	11,	PMAC_2},
+-	{ MAC_7,	1,	X,	11,	PMAC_2},
+-	{ MAC_8,	1,	X,	11,	PMAC_2},
+-	{ MAC_9,	1,	X,	11,	PMAC_2},
+-	{ MAC_10,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_2,	0,	X,	18,	MAC_IDX_2},
++	{ MAC_IDX_3,	0,	0,	19,	MAC_IDX_3},
++	{ MAC_IDX_4,	0,	8,	20,	MAC_IDX_4},
++	{ MAC_IDX_5,	0,	X,	21,	MAC_IDX_5},
++	{ MAC_IDX_6,	0,	X,	22,	MAC_IDX_6},
++	{ MAC_IDX_7,	0,	X,	23,	MAC_IDX_7},
++	{ MAC_IDX_8,	0,	X,	24,	MAC_IDX_8},
++	{ MAC_IDX_9,	0,	X,	25,	MAC_IDX_9},
++	{ MAC_IDX_10,	0,	X,	26,	MAC_IDX_10},
++	{ MAC_IDX_2,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_3,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_4,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_5,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_6,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_7,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_8,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_9,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_10,	1,	X,	11,	PMAC_2},
+ 	{ LOG_0,	0,	X,	 0,	PMAC_2},
+ 	{ LOG_12,	0,	X,	12,	PMAC_2},
+ 	{ LOG_13,	0,	X,	13,	PMAC_2},
+@@ -211,20 +211,20 @@ static struct _gsw_bypass_path gsw32_byp
+ 
+ static struct _gsw_bypass_path gsw32_bypass_path_mode1[] = {
+ 	/*EG_MPID	EXT	SUBIF	QID	RDR_LPID */
+-	{ MAC_2,	0,	X,	18,	MAC_2},
+-	{ MAC_3,	0,	0,	19,	MAC_3},
+-	{ MAC_4,	0,	8,	20,	MAC_4},
+-	{ MAC_5,	0,	X,	21,	MAC_5},
+-	{ MAC_6,	0,	X,	22,	MAC_6},
+-	{ MAC_7,	0,	X,	23,	MAC_7},
+-	{ MAC_8,	0,	X,	24,	MAC_8},
+-	{ MAC_2,	1,	X,	11,	PMAC_2},
+-	{ MAC_3,	1,	X,	11,	PMAC_2},
+-	{ MAC_4,	1,	X,	11,	PMAC_2},
+-	{ MAC_5,	1,	X,	11,	PMAC_2},
+-	{ MAC_6,	1,	X,	11,	PMAC_2},
+-	{ MAC_7,	1,	X,	11,	PMAC_2},
+-	{ MAC_8,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_2,	0,	X,	18,	MAC_IDX_2},
++	{ MAC_IDX_3,	0,	0,	19,	MAC_IDX_3},
++	{ MAC_IDX_4,	0,	8,	20,	MAC_IDX_4},
++	{ MAC_IDX_5,	0,	X,	21,	MAC_IDX_5},
++	{ MAC_IDX_6,	0,	X,	22,	MAC_IDX_6},
++	{ MAC_IDX_7,	0,	X,	23,	MAC_IDX_7},
++	{ MAC_IDX_8,	0,	X,	24,	MAC_IDX_8},
++	{ MAC_IDX_2,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_3,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_4,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_5,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_6,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_7,	1,	X,	11,	PMAC_2},
++	{ MAC_IDX_8,	1,	X,	11,	PMAC_2},
+ 	{ LOG_0,	0,	X,	 0,	PMAC_2},
+ 	{ LOG_9,	0,	X,	 9,	PMAC_2},
+ 	{ LOG_10,	0,	X,	10,	PMAC_2},
+@@ -329,15 +329,15 @@ static struct _gsw_pce_path gsw_pce_path
+ 	/*EG_LPID	EXT	TC_FR	TC_TO   QID	RDR_LPID */
+ 	{ LOG_0,	X,	0,	15,	0,	PMAC_2},
+ 	{ LOG_1,	X,	0,	15,	1,	PMAC_2},
+-	{ MAC_2,	X,	0,	3,	2,	PMAC_2},
+-	{ MAC_3,	X,	0,	3,	3,	PMAC_2},
+-	{ MAC_4,	X,	0,	3,	4,	PMAC_2},
+-	{ MAC_5,	X,	0,	3,	5,	PMAC_2},
+-	{ MAC_6,	X,	0,	3,	6,	PMAC_2},
+-	{ MAC_7,	X,	0,	3,	7,	PMAC_2},
+-	{ MAC_8,	X,	0,	3,	8,	PMAC_2},
+-	{ MAC_9,	X,	0,	3,	9,	PMAC_2},
+-	{ MAC_10,	X,	0,	3,	10,	PMAC_2},
++	{ MAC_IDX_2,	X,	0,	3,	2,	PMAC_2},
++	{ MAC_IDX_3,	X,	0,	3,	3,	PMAC_2},
++	{ MAC_IDX_4,	X,	0,	3,	4,	PMAC_2},
++	{ MAC_IDX_5,	X,	0,	3,	5,	PMAC_2},
++	{ MAC_IDX_6,	X,	0,	3,	6,	PMAC_2},
++	{ MAC_IDX_7,	X,	0,	3,	7,	PMAC_2},
++	{ MAC_IDX_8,	X,	0,	3,	8,	PMAC_2},
++	{ MAC_IDX_9,	X,	0,	3,	9,	PMAC_2},
++	{ MAC_IDX_10,	X,	0,	3,	10,	PMAC_2},
+ 	{ LOG_12,	X,	0,	3,	12,	PMAC_2},
+ 	{ LOG_13,	X,	0,	3,	13,	PMAC_2},
+ 	{ LOG_14,	X,	0,	3,	14,	PMAC_2},
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_flow_core.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_flow_core.c
+@@ -222,7 +222,7 @@ static gsw_capdesc_t capdes[] = {
+ #define NOT_ASSIGNED	   0xFF
+ 
+ 
+-struct mac_ops *get_mac_ops(ethsw_api_dev_t *gswdev, int idx)
++static struct mac_ops *get_mac_ops(ethsw_api_dev_t *gswdev, int idx)
+ {
+ #ifdef __KERNEL__
+ 	u32 dev_id = (((struct platform_device *)(gswdev->pdev))->dev.parent->id);
+@@ -231,7 +231,7 @@ struct mac_ops *get_mac_ops(ethsw_api_de
+ #endif
+ 	u32 max_mac = gsw_get_mac_subifcnt(dev_id);
+ 
+-	if (idx < MAC_2 || idx > ((max_mac + MAC_2) - 1)) {
++	if (idx < MAC_IDX_2 || idx > ((max_mac + MAC_IDX_2) - 1)) {
+ 		pr_err("Invalid MAC Idx %d, Only MAC idx > 2 is Allowed\n", idx);
+ 		return NULL;
+ 	}
+@@ -239,7 +239,7 @@ struct mac_ops *get_mac_ops(ethsw_api_de
+ 	return gsw_get_mac_ops(dev_id, idx);
+ }
+ 
+-struct adap_ops *get_adap_ops(ethsw_api_dev_t *gswdev)
++static struct adap_ops *get_adap_ops(ethsw_api_dev_t *gswdev)
+ {
+ #ifdef __KERNEL__
+ 	u32 dev_id = (((struct platform_device *)(gswdev->pdev))->dev.parent->id);
+@@ -2397,7 +2397,7 @@ u8 find_active_vlan_index(void *cdev, u1
+ 	return index;
+ }
+ 
+-u8 fempty_avlan_index_table(void *cdev)
++static u8 fempty_avlan_index_table(void *cdev)
+ {
+ 	ethsw_api_dev_t *gswdev = GSW_PDATA_GET(cdev);
+ 	u8 i, index = 0xFF;
+@@ -2811,7 +2811,7 @@ static void get_gsw_hw_cap(void *cdev)
+ 	}
+ }
+ 
+-u32 gsw_aging_get(void *cdev)
++static u32 gsw_aging_get(void *cdev)
+ {
+ 	ethsw_api_dev_t *gswdev = GSW_PDATA_GET(cdev);
+ 	u32 mant = 0;
+@@ -2837,7 +2837,7 @@ u32 gsw_aging_get(void *cdev)
+ 	return (u32)tmp;
+ }
+ 
+-int gsw_aging_set(void *cdev, u32 aging)
++static int gsw_aging_set(void *cdev, u32 aging)
+ {
+ 	ethsw_api_dev_t *gswdev = GSW_PDATA_GET(cdev);
+ 	u64 tmp1;
+@@ -3329,7 +3329,7 @@ static GSW_return_t switch_core_init(voi
+ 			 */
+ 			ctp_config.eIngressMarkingMode = GSW_MARKING_INTERNAL_MARKING;
+ 			ctp_config.eEgressMarkingMode = GSW_MARKING_INTERNAL_MARKING;
+-			ctp_config.bEgressMarkingOverrideEnable = true;
++			ctp_config.bEgressMarkingOverrideEnable = LTQ_TRUE;
+ 			ctp_config.eEgressMarkingModeOverride = GSW_MARKING_INTERNAL_MARKING;
+ 			ctp_config.eMask = GSW_CTP_PORT_CONFIG_MASK_BRIDGE_PORT_ID |
+ 					   GSW_CTP_PORT_CONFIG_BRIDGING_BYPASS |
+@@ -3702,7 +3702,7 @@ void *ethsw_api_core_init(ethsw_core_ini
+ 		gsw_w32(cdev, PCE_GCTRL_0_IGMP_OFFSET, PCE_GCTRL_0_IGMP_SHIFT,
+ 			PCE_GCTRL_0_IGMP_SIZE, 1);
+ 		PrvData->iflag.igmode = GSW_MULTICAST_SNOOP_MODE_FORWARD;
+-		PrvData->iflag.igv3 = true;
++		PrvData->iflag.igv3 = LTQ_TRUE;
+ 	}
+ 
+ 	/** Parser Micro Code Init */
+@@ -9258,10 +9258,10 @@ GSW_return_t GSW_QoS_QueuePortSet(void *
+ 			 * Bypass.
+ 			 */
+ 			if (gswdev->gsw_mode & BIT(1))
+-				mac_id = MAC_8;
++				mac_id = MAC_IDX_8;
+ 			else
+-				mac_id = MAC_10;
+-			if (parm->nPortId >= MAC_2 && parm->nPortId <= mac_id) {
++				mac_id = MAC_IDX_10;
++			if (parm->nPortId >= MAC_IDX_2 && parm->nPortId <= mac_id) {
+ 				val ^= 1;
+ 				gsw_r32_raw(cdev, SDMA_PCTRL_OSFWD_OFFSET + (parm->nPortId * 6),
+ 					    &reg);
+@@ -15582,7 +15582,7 @@ static u64 wraparound(u64 curr, u64 last
+ #ifndef UINT16_MAX
+ #define UINT16_MAX	0xffff
+ #endif
+-GSW_return_t GSW_RMON_CTP_Get(void *cdev, GSW_RMON_CTP_cnt_t *parm)
++static GSW_return_t GSW_RMON_CTP_Get(void *cdev, GSW_RMON_CTP_cnt_t *parm)
+ {
+ 	static const struct {
+ 		u16 tbl;
+@@ -16452,7 +16452,7 @@ GSW_return_t GSW_RMON_If_Get(void *cdev,
+ 	}
+ 
+ 	memset(&param, 0, sizeof(GSW_RMON_mode_t));
+-	param.eRmonType = GSW_RMON_IF;
++	param.eRmonType = (GSW_RMON_type_t)GSW_RMON_IF;
+ 
+ #ifdef __KERNEL__
+ 	spin_lock_bh(&gswdev->lock_bm);
+@@ -16636,7 +16636,7 @@ GSW_return_t GSW_RMON_Route_Get(void *cd
+ 	}
+ 
+ 	memset(&param, 0, sizeof(GSW_RMON_mode_t));
+-	param.eRmonType = GSW_RMON_ROUTE;
++	param.eRmonType = (GSW_RMON_type_t)GSW_RMON_ROUTE;
+ 
+ #ifdef __KERNEL__
+ 	spin_lock_bh(&gswdev->lock_bm);
+@@ -17152,7 +17152,7 @@ int GSW_PMAC_CountGet(void *cdev, GSW_PM
+ 	}
+ 
+ 	memset(&param, 0, sizeof(GSW_RMON_mode_t));
+-	param.eRmonType = GSW_RMON_PMACIG;
++	param.eRmonType = (GSW_RMON_type_t)GSW_RMON_PMACIG;
+ 
+ #ifdef __KERNEL__
+ 	spin_lock_bh(&gswdev->lock_bm);
+@@ -19593,10 +19593,10 @@ static void release_mac(void *cdev, u32
+ 	gswss = dev_get_drvdata(gswcore->dev->parent);
+ 
+ 	/* Physical MAC interface only */
+-	if (lpid < MAC_2 || lpid >= gswss->mac_subdevs_cnt + MAC_2)
++	if (lpid < MAC_IDX_2 || lpid >= gswss->mac_subdevs_cnt + MAC_IDX_2)
+ 		return;
+ 
+-	ops = platform_get_drvdata(gswss->mac_dev[lpid - MAC_2]);
++	ops = platform_get_drvdata(gswss->mac_dev[lpid - MAC_IDX_2]);
+ 	if (!ops) {
+ 		dev_err(gswcore->dev, "%s:%s:%d: can't locate MAC ops\n",
+ 			__FILE__, __func__, __LINE__);
+@@ -19604,7 +19604,7 @@ static void release_mac(void *cdev, u32
+ 	}
+ 
+ 	/* LPID Port Mode is valid for LGM and skips last 2 physical MACs */
+-	if ((gswcore->gsw_mode & BIT(1)) && lpid >= MAC_9)
++	if ((gswcore->gsw_mode & BIT(1)) && lpid >= MAC_IDX_9)
+ 		ops->set_link_sts(ops, GSW_PORT_LINK_UP);
+ 	else
+ 		ops->soft_restart(ops);
+@@ -19686,7 +19686,7 @@ GSW_return_t GSW_CTP_PortAssignmentAlloc
+ 	 */
+ 	CtpConfig.eIngressMarkingMode = GSW_MARKING_INTERNAL_MARKING;
+ 	CtpConfig.eEgressMarkingMode = GSW_MARKING_INTERNAL_MARKING;
+-	CtpConfig.bEgressMarkingOverrideEnable = true;
++	CtpConfig.bEgressMarkingOverrideEnable = LTQ_TRUE;
+ 	CtpConfig.eEgressMarkingModeOverride = GSW_MARKING_INTERNAL_MARKING;
+ 	/*Associate the bridge port to the allocated CTP*/
+ 	CtpConfig.nBridgePortId = parm->nBridgePortId;
+@@ -21860,7 +21860,7 @@ UNLOCK_AND_RETURN:
+ 
+ }
+ 
+-GSW_return_t GSW_Vlan_RMONControl_Set(void *cdev, GSW_VLAN_RMON_control_t *parm)
++static GSW_return_t GSW_Vlan_RMONControl_Set(void *cdev, GSW_VLAN_RMON_control_t *parm)
+ {
+ 	ethsw_api_dev_t *gswdev = GSW_PDATA_GET(cdev);
+ 	u8 ret = GSW_statusOk;;
+@@ -21908,7 +21908,7 @@ UNLOCK_AND_RETURN:
+ 	return ret;
+ }
+ 
+-GSW_return_t GSW_Vlan_RMONControl_Get(void *cdev, GSW_VLAN_RMON_control_t *parm)
++static GSW_return_t GSW_Vlan_RMONControl_Get(void *cdev, GSW_VLAN_RMON_control_t *parm)
+ {
+ 	ethsw_api_dev_t *gswdev = GSW_PDATA_GET(cdev);
+ 	u8 ret = GSW_statusOk;
+@@ -21938,7 +21938,7 @@ GSW_return_t GSW_Vlan_RMONControl_Get(vo
+ 	return ret;
+ }
+ 
+-GSW_return_t GSW_Vlan_RMON_Get(void *cdev, GSW_VLAN_RMON_cnt_t *parm)
++static GSW_return_t GSW_Vlan_RMON_Get(void *cdev, GSW_VLAN_RMON_cnt_t *parm)
+ {
+ 	u8 RmonCntOffset = 0;
+ 	u32 data = 0, data1 = 0, ret = 0;
+@@ -22009,7 +22009,7 @@ UNLOCK_AND_RETURN:
+ 	return ret;
+ }
+ 
+-GSW_return_t GSW_Vlan_RMON_Clear(void *cdev, GSW_VLAN_RMON_cnt_t *parm)
++static GSW_return_t GSW_Vlan_RMON_Clear(void *cdev, GSW_VLAN_RMON_cnt_t *parm)
+ {
+ 	u8 RmonCntOffset = 0;
+ 	u32 ret = 0;
+@@ -22082,7 +22082,7 @@ UNLOCK_AND_RETURN:
+ 	return ret;
+ }
+ 
+-GSW_return_t GSW_VlanCounterMapSet(void *cdev, GSW_VlanCounterMapping_config_t *parm)
++static GSW_return_t GSW_VlanCounterMapSet(void *cdev, GSW_VlanCounterMapping_config_t *parm)
+ {
+ 	ethsw_api_dev_t *gswdev = GSW_PDATA_GET(cdev);
+ 	static pctbl_prog_t tbl_prog;
+@@ -22225,7 +22225,7 @@ UNLOCK_AND_RETURN:
+ 	return ret;
+ }
+ 
+-GSW_return_t GSW_VlanCounterMapGet(void *cdev, GSW_VlanCounterMapping_config_t *parm)
++static GSW_return_t GSW_VlanCounterMapGet(void *cdev, GSW_VlanCounterMapping_config_t *parm)
+ {
+ 	ethsw_api_dev_t *gswdev = GSW_PDATA_GET(cdev);
+ 	static pctbl_prog_t tbl_prog;
+@@ -22281,23 +22281,23 @@ GSW_return_t GSW_VlanCounterMapGet(void
+ 
+ 	if (parm->nPriorityVal == 8 &&
+ 	    parm->nVidVal == 4096) {
+-		parm->eVlanCounterMappingFilterType = GSW_EXTENDEDVLAN_FILTER_TYPE_NO_FILTER;
++		parm->eVlanCounterMappingFilterType = GSW_VLANCOUNTERMAP_FILTER_TYPE_NO_FILTER;
+ 		parm->bVidEnable = 0;
+ 		parm->bPriorityEnable = 0;
+ 	} else if (parm->nPriorityVal == 14) {
+-		parm->eVlanCounterMappingFilterType = GSW_EXTENDEDVLAN_FILTER_TYPE_DEFAULT;
++		parm->eVlanCounterMappingFilterType = GSW_VLANCOUNTERMAP_FILTER_TYPE_DEFAULT;
+ 		parm->bVidEnable = 0;
+ 		parm->bPriorityEnable = 0;
+ 	} else if (parm->nPriorityVal == 15) {
+-		parm->eVlanCounterMappingFilterType = GSW_EXTENDEDVLAN_FILTER_TYPE_NO_TAG;
++		parm->eVlanCounterMappingFilterType = GSW_VLANCOUNTERMAP_FILTER_TYPE_NO_TAG;
+ 		parm->bVidEnable = 0;
+ 		parm->bPriorityEnable = 0;
+ 	} else if (parm->nPriorityVal == 13) {
+-		parm->eVlanCounterMappingFilterType = GSW_EXTENDEDVLAN_BLOCK_INVALID;
++		parm->eVlanCounterMappingFilterType = GSW_VLANCOUNTERMAP_FILTER_INVALID;
+ 		parm->bVidEnable = 0;
+ 		parm->bPriorityEnable = 0;
+ 	} else {
+-		parm->eVlanCounterMappingFilterType = GSW_EXTENDEDVLAN_FILTER_TYPE_NORMAL;
++		parm->eVlanCounterMappingFilterType = GSW_VLANCOUNTERMAP_FILTER_TYPE_NORMAL;
+ 
+ 		if (parm->nPriorityVal != 8)
+ 			parm->bPriorityEnable = 1;
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_flow_pce.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_flow_pce.c
+@@ -1407,7 +1407,7 @@ int ipdsmsb_tblidx_del(pcetbl_prog_t *pt
+ }
+ 
+ /* IP DA/SA lsb Table read */
+-int pce_dasa_lsb_tbl_read(pcetbl_prog_t *pthandle,
++static int pce_dasa_lsb_tbl_read(pcetbl_prog_t *pthandle,
+ 			  int index, pce_dasa_lsb_t *parm)
+ {
+ 	PCE_ASSERT(index >= IP_DASA_PC_LSIZE);
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_init.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_init.c
+@@ -942,7 +942,7 @@ static void gsw_swapi_exit(void)
+ #ifdef __KERNEL__
+ 
+ #if defined(CONFIG_SOC_GRX500) && CONFIG_SOC_GRX500
+-int ltq_gsw_api_register(struct platform_device *pdev)
++static int ltq_gsw_api_register(struct platform_device *pdev)
+ {
+ 	int result;
+ 	struct resource *memres;
+@@ -1204,7 +1204,7 @@ int ltq_ethsw_api_register(struct platfo
+ }
+ #endif
+ 
+-int ltq_ethsw_api_unregister(void)
++static int ltq_ethsw_api_unregister(void)
+ {
+ 	/* Free the device data block */
+ 	gsw_api_drv_unregister(GSW_API_MAJOR_NUMBER);
+@@ -1247,10 +1247,9 @@ static int ltq_switch_api_probe(struct p
+ 	return 0;
+ }
+ 
+-static int ltq_switch_api_remove(struct platform_device *pdev)
++static void ltq_switch_api_remove(struct platform_device *pdev)
+ {
+ 	ltq_etshw_api_exit();
+-	return 0;
+ }
+ 
+ #if defined(CONFIG_SOC_GRX500) && CONFIG_SOC_GRX500
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_ioctl_wrapper.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_ioctl_wrapper.c
+@@ -23,7 +23,7 @@ static long gsw_api_ioctl(struct file *f
+ static struct class *gswss_class = NULL;
+ #endif
+ 
+-ioctl_cmd_handle_t *gsw_api_alloc_cmd_handle(void)
++static ioctl_cmd_handle_t *gsw_api_alloc_cmd_handle(void)
+ {
+ #ifdef __KERNEL__
+ 	gfp_t flags;
+@@ -57,7 +57,7 @@ ioctl_cmd_handle_t *gsw_api_alloc_cmd_ha
+ 
+ 
+ /** searching for Switch API IOCTL  command */
+-int gsw_command_search(void *phandle, u32 command,
++static int gsw_command_search(void *phandle, u32 command,
+ 		       void *arg, ethsw_api_type_t apitype)
+ {
+ 	int retvalue;
+@@ -303,7 +303,7 @@ int gsw_api_drv_register(u32 major)
+ 	}
+ 
+ 	/* Register the device class */
+-	gswss_class = class_create(THIS_MODULE, ETHSW_API_DEV_NAME);
++	gswss_class = class_create(ETHSW_API_DEV_NAME);
+ 	if (IS_ERR(gswss_class)) {
+ 		result = -EEXIST;
+ 		pr_err("SWAPI: failed to create class %d\n", result);
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_irq.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_irq.c
+@@ -564,7 +564,7 @@ static irqreturn_t GSW_ISR(int irq, void
+ 
+ 	if (!gswdev) {
+ 		pr_err("%s:%s:%d", __FILE__, __func__, __LINE__);
+-		return GSW_statusErr;
++		return (irqreturn_t)GSW_statusErr;
+ 	}
+ 	if (gswdev->gipver == LTQ_GSWIP_3_0)
+ 		maxdev = 2;
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_ll_table.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_ll_table.c
+@@ -81,7 +81,7 @@ LTQ_ll_fkt ltq_fkt_ptr_tbl[] = {
+ 	/* Command: GSW_MAC_TABLE_ENTRY_REMOVE ; Index: 0x04 */
+ 	(LTQ_ll_fkt) GSW_MAC_TableEntryRemove,
+ 	/* Command: GSW_MAC_TABLE_CLEAR ; Index: 0x05 */
+-	(LTQ_ll_fkt) GSW_MAC_TableClear,
++	(LTQ_ll_fkt)(void (*)(void)) GSW_MAC_TableClear,
+ 	/* Command: GSW_STP_PORT_CFG_SET ; Index: 0x06 */
+ 	(LTQ_ll_fkt) GSW_SW_FKT(CONFIG_MXL_STP, GSW_STP_PortCfgSet),
+ 	/* Command: GSW_STP_PORT_CFG_GET ; Index: 0x07 */
+@@ -213,9 +213,9 @@ LTQ_ll_fkt ltq_fkt_ptr_tbl[] = {
+ 	/* Command: GSW_CFG_GET ; Index: 0x46 */
+ 	(LTQ_ll_fkt) GSW_CfgGet,
+ 	/* Command: GSW_ENABLE ; Index: 0x47 */
+-	(LTQ_ll_fkt) GSW_Enable,
++	(LTQ_ll_fkt)(void (*)(void)) GSW_Enable,
+ 	/* Command: GSW_DISABLE ; Index: 0x48 */
+-	(LTQ_ll_fkt) GSW_Disable,
++	(LTQ_ll_fkt)(void (*)(void)) GSW_Disable,
+ 	/* Command: GSW_PORT_CFG_GET ; Index: 0x49 */
+ 	(LTQ_ll_fkt) GSW_PortCfgGet,
+ 	/* Command: GSW_PORT_CFG_SET ; Index: 0x4A */
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_mdio.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_mdio.c
+@@ -19,7 +19,7 @@
+   * NOTE: MUST NOT be called from interrupt context
+   */
+ 
+-int gsw_mdio_read(struct mii_bus *bus, int phyadr, int phyreg)
++static int gsw_mdio_read(struct mii_bus *bus, int phyadr, int phyreg)
+ {
+ 	GSW_MDIO_data_t mmd_data;
+ 	struct core_ops *ops = platform_get_drvdata(bus->priv);
+@@ -47,7 +47,7 @@ int gsw_mdio_read(struct mii_bus *bus, i
+   * NOTE: MUST NOT be called from interrupt context
+   */
+ 
+-int gsw_mdio_write(struct mii_bus *bus, int phyadr, int phyreg,
++static int gsw_mdio_write(struct mii_bus *bus, int phyadr, int phyreg,
+ 		   u16 phydata)
+ {
+ 	GSW_MDIO_data_t mmd_data;
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_pae.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_pae.c
+@@ -522,7 +522,7 @@ static int rt_rtptable_rd(void *cdev, in
+ 	return GSW_statusOk;
+ }
+ 
+-int calhash(const u8 *data, size_t len)
++static int calhash(const u8 *data, size_t len)
+ {
+ 	int crc = 0, i;
+ 
+@@ -544,7 +544,7 @@ int calhash(const u8 *data, size_t len)
+ 	return crc;
+ }
+ 
+-int pae_hash_index(GSW_ROUTE_Entry_t *rpar)
++static int pae_hash_index(GSW_ROUTE_Entry_t *rpar)
+ {
+ 	u8 hdata[13] = {0};
+ 	int i, j, hashc;
+@@ -600,7 +600,7 @@ int pae_hash_index(GSW_ROUTE_Entry_t *rp
+ 	return hashc & 0xFFF;
+ }
+ 
+-int rt_free_entry(void *cdev, int free_index)
++static int rt_free_entry(void *cdev, int free_index)
+ {
+ 	int temp1, temp2;
+ 	pctbl_prog_t ptable;
+--- a/drivers/net/datapath/p34x/p34x_phy.h
++++ b/drivers/net/datapath/p34x/p34x_phy.h
+@@ -217,16 +217,15 @@ static inline int mdio_write(struct p34x
+ static inline int mmd_read(struct p34x_priv_data *pdata, u32 idx, u32 devtype,
+ 			   u32 regaddr)
+ {
+-	regaddr = MII_ADDR_C45 | ((devtype & 0x1f) << 16) | (regaddr & 0xffff);
+-	return mdiobus_read(pdata->miibus, pdata->phy_addr + idx, regaddr);
++	return mdiobus_c45_read(pdata->miibus, pdata->phy_addr + idx,
++				devtype & 0x1f, regaddr & 0xffff);
+ }
+ 
+ static inline int mmd_write(struct p34x_priv_data *pdata, u32 idx, int devtype,
+ 			    u32 regaddr, u16 data)
+ {
+-	regaddr = MII_ADDR_C45 | ((devtype & 0x1f) << 16) | (regaddr & 0xffff);
+-	return mdiobus_write(pdata->miibus, pdata->phy_addr + idx, regaddr,
+-			     data);
++	return mdiobus_c45_write(pdata->miibus, pdata->phy_addr + idx,
++				 devtype & 0x1f, regaddr & 0xffff, data);
+ }
+ 
+ static inline int mbox_ready(struct p34x_priv_data *pdata, u32 idx)
+--- a/drivers/net/datapath/p34x/p34x_phy_main.c
++++ b/drivers/net/datapath/p34x/p34x_phy_main.c
+@@ -1349,7 +1349,7 @@ static void __usxgmii_lb_en(struct p34x_
+ }
+ #endif
+ 
+-int gpy2xx_fw_fwr_page(struct p34x_priv_data *pdata, const u8 *buf, size_t filesize)
++static int gpy2xx_fw_fwr_page(struct p34x_priv_data *pdata, const u8 *buf, size_t filesize)
+ {
+ 	int ret = -EINVAL;
+ 	int i = 0, j = 0;
+@@ -1612,8 +1612,8 @@ static int gpy2xx_sram_fw_dl_mbox(struct
+ 	return ret;
+ }
+ 
+-int gpy2xx_flash_fw_dl_mbox(struct p34x_priv_data *pdata, const u8 *buf,
+-				  size_t filesize)
++static int gpy2xx_flash_fw_dl_mbox(struct p34x_priv_data *pdata, const u8 *buf,
++				   size_t filesize)
+ {
+ 	int i;
+ 	int ret = -EINVAL;
+@@ -1980,14 +1980,13 @@ static void p34x_reset(struct platform_d
+ static void p34x_post_op(struct platform_device *pdev, int is_2p5g)
+ {
+ 	struct p34x_priv_data *pdata = dev_get_drvdata(&pdev->dev);
+-	u32 addr, val, i;
++	u32 val, i;
+ 
+ 	for (i = 0; i < 4; i++) {
+ 		/* disable EEE of 1G/100M */
+ 		pr_info("Disable EEE of 1G/100M.\n");
+ 		mmd_write(pdata, i, MDIO_MMD_AN, MDIO_AN_EEE_ADV, 0);
+ 
+-		addr = MII_ADDR_C45 | (MDIO_MMD_AN << 16) | MDIO_AN_10GBT_CTRL;
+ 		val = is_2p5g ? 0x40A2 : 0x4002;
+ 		mmd_write(pdata, i, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL, val);
+ 
+@@ -2320,7 +2319,7 @@ static void p34x_post_fwdl(struct platfo
+ 	create_sub_devices(pdev);
+ 
+ 	for (j = 0; j < 4; j++) {
+-		phydev = mdiobus_scan(pdata->miibus, j);
++		phydev = mdiobus_scan_c22(pdata->miibus, j);
+ 		if (!IS_ERR(phydev))
+ 			phy_device_free(phydev);
+ 	}
+@@ -2332,7 +2331,7 @@ static void p34x_post_fwdl(struct platfo
+  * other components and using GPIO to reset P34X is board specific, writing
+  * 0x30DA to register 1e.08 is used to reset P34X.
+  */
+-int p34x_usxgmii_reset(struct platform_device *pdev)
++static int p34x_usxgmii_reset(struct platform_device *pdev)
+ {
+ 	struct p34x_priv_data *pdata = NULL;
+ 	int ret = 0;
+@@ -2557,7 +2556,7 @@ static int p34x_fwdl_smdio(struct platfo
+ 	create_sub_devices(pdev);
+ 
+ 	for (j = 0; j < 4; j++) {
+-		phydev = mdiobus_scan(pdata->miibus, j);
++		phydev = mdiobus_scan_c22(pdata->miibus, j);
+ 		if (!IS_ERR(phydev))
+ 			phy_device_free(phydev);
+ 	}
+@@ -2589,7 +2588,7 @@ static int p34x_fwdl_smdio(struct platfo
+ 	return ret;
+ }
+ 
+-void p34x_mb_modify(struct p34x_priv_data *pdata, u32 mb_addr, u32 bit_pos, u32 bit_value)
++static void p34x_mb_modify(struct p34x_priv_data *pdata, u32 mb_addr, u32 bit_pos, u32 bit_value)
+ {
+ 	int data;
+ 	data = p34x_mbox_read(pdata, mb_addr);
+@@ -2600,7 +2599,7 @@ void p34x_mb_modify(struct p34x_priv_dat
+ 	p34x_mbox_write(pdata, mb_addr, data);
+ }
+ 
+-void p34x_set_voltage(struct p34x_priv_data *pdata)
++static void p34x_set_voltage(struct p34x_priv_data *pdata)
+ {
+ 	int gpio2_val = 0;
+ 	int gpio26_val = 0;
+@@ -2812,7 +2811,7 @@ static int p34x_fwdl_probe(struct platfo
+ 	return 0;
+ }
+ 
+-static int p34x_fwdl_remove(struct platform_device *pdev)
++static void p34x_fwdl_remove(struct platform_device *pdev)
+ {
+ 	struct p34x_priv_data *pdata;
+ 
+@@ -2832,7 +2831,6 @@ static int p34x_fwdl_remove(struct platf
+ #endif
+ 
+ 	pr_debug("Exiting %s\n", __FUNCTION__);
+-	return 0;
+ }
+ 
+ static struct of_device_id of_p34x_fwdl_dev_match[] = {
+--- a/drivers/net/datapath/p34x/p34x_phy_ptp.c
++++ b/drivers/net/datapath/p34x/p34x_phy_ptp.c
+@@ -36,11 +36,12 @@ static inline int mbox16_write32(struct
+ 	return mbox16_write(pdata, idx, regaddr + 4, data >> 16);
+ }
+ 
+-static int ptp_adj_freq(struct ptp_clock_info *info, s32 ppb)
++static int ptp_adj_fine(struct ptp_clock_info *info, long scaled_ppm)
+ {
+ 	struct slice_ptp *ptp = container_of(info, struct slice_ptp, info);
+ 	struct p34x_priv_data *pdata = ptp->parent;
+ 	const u32 idx = ptp->idx;
++	s32 ppb = scaled_ppm_to_ppb(scaled_ppm);
+ 	u64 tmp;
+ 	int ret;
+ 
+@@ -147,11 +148,9 @@ static int ptp_set_time(struct ptp_clock
+ 	return 0;
+ }
+ 
+-static int ptp_tx_work(struct work_struct *work)
++static void ptp_tx_work(struct work_struct *work)
+ {
+ 	//struct slice_ptp *ptp = container_of(work, struct slice_ptp, tx_work);
+-
+-	return 1;
+ }
+ 
+ static int slice_reset_tx_fifo(struct slice_ptp *ptp)
+@@ -217,12 +216,12 @@ static int slice_ptp_init(struct slice_p
+ 
+ 	slice_reset_tx_fifo(ptp);
+ 
+-	INIT_WORK(&ptp->tx_work, (work_func_t)ptp_tx_work);
++	INIT_WORK(&ptp->tx_work, ptp_tx_work);
+ 
+ 	info->owner = THIS_MODULE;
+ 	info->max_adj = MAX_FREQ_ADJUSTMENT;
+ 	info->n_ext_ts = N_EXT_TS;
+-	info->adjfreq = ptp_adj_freq;
++	info->adjfine = ptp_adj_fine;
+ 	info->adjtime = ptp_adj_time;
+ 	info->gettime64 = ptp_get_time;
+ 	info->settime64 = ptp_set_time;
+--- a/drivers/net/datapath/p34x/p34x_phy_sysfs.c
++++ b/drivers/net/datapath/p34x/p34x_phy_sysfs.c
+@@ -1028,11 +1028,13 @@ static struct attribute *g241_attrs[] =
+ 	NULL,
+ };
+ 
+-ATTRIBUTE_GROUPS(g241);
++static const struct attribute_group g241_group = {
++	.attrs = g241_attrs,
++};
+ 
+ int g241_sysfs_init(struct p34x_priv_data *priv)
+ {
+-	return devm_device_add_groups(&priv->pdev->dev, g241_groups);
++	return devm_device_add_group(&priv->pdev->dev, &g241_group);
+ }
+ 
+ static struct attribute *p34x_attrs[] = {
+@@ -1052,9 +1054,11 @@ static struct attribute *p34x_attrs[] =
+ 	NULL,
+ };
+ 
+-ATTRIBUTE_GROUPS(p34x);
++static const struct attribute_group p34x_group = {
++	.attrs = p34x_attrs,
++};
+ 
+ int p34x_sysfs_init(struct p34x_priv_data *priv)
+ {
+-	return devm_device_add_groups(&priv->pdev->dev, p34x_groups);
++	return devm_device_add_group(&priv->pdev->dev, &p34x_group);
+ }
+--- a/drivers/net/datapath/qos_tc/qos_tc_cpu_qos.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_cpu_qos.c
+@@ -428,7 +428,7 @@ static int qos_tc_group_add_port(struct
+ 
+ 	for (i = 0; i < ARRAY_SIZE(grp->iface_info); i++) {
+ 		if (grp->iface_info[i].ifname[0] == '\0') {
+-			strlcpy(grp->iface_info[i].ifname, indev->name,
++			strscpy(grp->iface_info[i].ifname, indev->name,
+ 				IFNAMSIZ);
+ 			grp->iface_info[i].gpid = indev_gpid;
+ 			break;
+--- a/drivers/net/datapath/qos_tc/qos_tc_qos.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_qos.c
+@@ -2114,10 +2114,10 @@ static int qos_tc_replicate_mappings_for
+ 		return -ENOMEM;
+ 	}
+ 
+-	read_lock(&dev_base_lock);
++	rcu_read_lock();
+ 
+ 	/* Perform (subif, tc) -> (queue) mappings for each sub interface */
+-	for_each_netdev(&init_net, netdev) {
++	for_each_netdev_rcu(&init_net, netdev) {
+ 		if (qos_tc_get_netif_subifid(netdev, subif))
+ 			continue;
+ 		if (subif->port_id != sch->port)
+@@ -2145,7 +2145,7 @@ static int qos_tc_replicate_mappings_for
+ cleanup:
+ 	if (ret) {
+ 		en = !en;
+-		for_each_netdev(&init_net, netdev) {
++		for_each_netdev_rcu(&init_net, netdev) {
+ 			if (qos_tc_get_netif_subifid(netdev, subif))
+ 				continue;
+ 			if (subif->port_id != sch->port)
+@@ -2163,7 +2163,7 @@ cleanup:
+ 		}
+ 	}
+ 
+-	read_unlock(&dev_base_lock);
++	rcu_read_unlock();
+ 
+ 	return ret;
+ }
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_extract_cfm.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_extract_cfm.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) 2024 MaxLinear, Inc.
+  *
+  *****************************************************************************/
++#include <linux/bitfield.h>
+ #include <linux/netdevice.h>
+ #include <linux/types.h>
+ #include <linux/version.h>
+@@ -83,16 +84,16 @@ static int check_cfm_proto(struct flow_c
+ 	return -EOPNOTSUPP;
+ }
+ 
+-static int check_flow_dissector_keys(unsigned int used_keys)
++static int check_flow_dissector_keys(unsigned long long used_keys)
+ {
+ 	if (used_keys &
+-	    ~(BIT(FLOW_DISSECTOR_KEY_CONTROL) |
+-	      BIT(FLOW_DISSECTOR_KEY_BASIC) |
+-	      BIT(FLOW_DISSECTOR_KEY_VLAN) |
+-	      BIT(FLOW_DISSECTOR_KEY_CVLAN) |
+-	      BIT(FLOW_DISSECTOR_KEY_CFM) |
+-	      BIT(FLOW_DISSECTOR_KEY_ETH_ADDRS))) {
+-		pr_debug("%s: Unsupported key used: 0x%x\n", __func__,
++	    ~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_CVLAN) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_CFM) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS))) {
++		pr_debug("%s: Unsupported key used: 0x%llx\n", __func__,
+ 			 used_keys);
+ 		return -EINVAL;
+ 	}
+@@ -166,9 +167,10 @@ static int set_oam_args_cfm_mdl(struct f
+ 		mask = skb_flow_dissector_target(d, FLOW_DISSECTOR_KEY_CFM,
+ 						 qos_tc_get_mask(f));
+ 
+-		if (mask->mdl) {
++		if (FIELD_GET(FLOW_DIS_CFM_MDL_MASK, mask->mdl_ver)) {
+ 			p->level_en = true;
+-			p->level = key->mdl;
++			p->level = FIELD_GET(FLOW_DIS_CFM_MDL_MASK,
++					     key->mdl_ver);
+ 		}
+ 	}
+ 
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_mirred.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_mirred.c
+@@ -41,18 +41,18 @@ static int qos_tc_parse_flower(struct ne
+ 	memset(flt, 0, sizeof(*flt));
+ 
+ 	if (d->used_keys &
+-			~(BIT(FLOW_DISSECTOR_KEY_CONTROL) |
+-			  BIT(FLOW_DISSECTOR_KEY_BASIC) |
+-			  BIT(FLOW_DISSECTOR_KEY_VLAN) |
+-			  BIT(FLOW_DISSECTOR_KEY_CVLAN) |
+-			  BIT(FLOW_DISSECTOR_KEY_ICMP) |
+-			  BIT(FLOW_DISSECTOR_KEY_META) |
+-			  BIT(FLOW_DISSECTOR_KEY_ETH_ADDRS))) {
+-		pr_debug("%s: Unsupported key used: 0x%x\n", __func__,
++			~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_CVLAN) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_ICMP) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_META) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS))) {
++		pr_debug("%s: Unsupported key used: 0x%llx\n", __func__,
+ 			 d->used_keys);
+ 		return -EINVAL;
+ 	}
+-	pr_debug("%s: Supported key used: 0x%x\n", __func__, d->used_keys);
++	pr_debug("%s: Supported key used: 0x%llx\n", __func__, d->used_keys);
+ 
+ 	flt->proto = f->common.protocol;
+ 
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_pce.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_pce.c
+@@ -217,7 +217,7 @@ static struct pce_entry *create_pce_entr
+ 		pce_blk_info->info.portid = portid;
+ 		pce_blk_info->info.subif = subif;
+ 		pce_blk_info->region = GSW_PCE_RULE_CTP;
+-		strlcpy(pce_blk_info->info.subblk_name, "MIRRED",
++		strscpy(pce_blk_info->info.subblk_name, "MIRRED",
+ 			sizeof(pce_blk_info->info.subblk_name));
+ 	}
+ 
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_police.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_police.c
+@@ -103,7 +103,7 @@ static bool qos_tc_police_parse_actions(
+ 		    a->id == FLOW_ACTION_POLICE) {
+ 			/* Convert rates from bytes/s to kbit/s */
+ 			meter_cfg->cir = a->police.rate_bytes_ps * 8;
+-			meter_cfg->pir = a->police.peak_bytes_ps * 8;
++			meter_cfg->pir = a->police.peakrate_bytes_ps * 8;
+ 			meter_cfg->cbs = a->police.burst;
+ 			meter_cfg->pbs = a->police.mtu;
+ 
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_qmap.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_qmap.c
+@@ -37,7 +37,7 @@ static int qos_tc_parse_flower_action(st
+ 			act_ok_nr++;
+ 		act_nr++;
+ 
+-		if (a->cookie) {
++		if (a->user_cookie) {
+ 			/* Maximum supported value is 15, so there is not need
+ 			 * to store whole act_cookie->data. Copying whole
+ 			 * unsigned char to signed char with such low values
+@@ -45,8 +45,8 @@ static int qos_tc_parse_flower_action(st
+ 			 * will reset sign bit, which later will be used to
+ 			 * check if cookie was set or not.
+ 			 */
+-			offset = a->cookie->cookie_len - sizeof(*tc_cookie);
+-			memcpy(tc_cookie, a->cookie->cookie + offset,
++			offset = a->user_cookie->cookie_len - sizeof(*tc_cookie);
++			memcpy(tc_cookie, a->user_cookie->cookie + offset,
+ 			       sizeof(*tc_cookie));
+ 		}
+ 	}
+@@ -75,21 +75,21 @@ static int qos_tc_parse_tc_flower(struct
+ 		return -ENOMEM;
+ 
+ 	if (d->used_keys &
+-		~(BIT(FLOW_DISSECTOR_KEY_CONTROL) |
+-		BIT(FLOW_DISSECTOR_KEY_BASIC) |
+-		BIT(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
+-		BIT(FLOW_DISSECTOR_KEY_VLAN) |
+-		BIT(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
+-		BIT(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
+-		BIT(FLOW_DISSECTOR_KEY_IP) |
+-		BIT(FLOW_DISSECTOR_KEY_META) |
+-		BIT(FLOW_DISSECTOR_KEY_PORTS))) {
+-		pr_debug("%s: Unsupported key used: 0x%x\n", __func__, d->used_keys);
++		~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_IP) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_META) |
++		BIT_ULL(FLOW_DISSECTOR_KEY_PORTS))) {
++		pr_debug("%s: Unsupported key used: 0x%llx\n", __func__, d->used_keys);
+ 		kfree(*flt);
+ 		return -EOPNOTSUPP;
+ 	}
+ 
+-	pr_debug("%s: Supported key used: 0x%x\n", __func__, d->used_keys);
++	pr_debug("%s: Supported key used: 0x%llx\n", __func__, d->used_keys);
+ 
+ 	(*flt)->pref = f->common.prio;
+ 	(*flt)->proto = f->common.protocol;
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_skbedit.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_skbedit.c
+@@ -343,9 +343,9 @@ int qos_tc_skbedit_action_check(struct f
+ 			if (tc)
+ 				*tc = a->priority;
+ 
+-			if (a->cookie) {
+-				u8 *p = a->cookie->cookie;
+-				u32 len = a->cookie->cookie_len;
++			if (a->user_cookie) {
++				u8 *p = a->user_cookie->cookie;
++				u32 len = a->user_cookie->cookie_len;
+ 
+ 				if (len < 16) {
+ 					pr_warn("%s: cookie too short!\n",
+@@ -443,12 +443,12 @@ static int qos_tc_parse_skbedit(struct f
+ 	struct flow_dissector *d = qos_tc_get_dissector(f);
+ 
+ 	if (d->used_keys &
+-			~(BIT(FLOW_DISSECTOR_KEY_CONTROL) |
+-			  BIT(FLOW_DISSECTOR_KEY_BASIC) |
+-			  BIT(FLOW_DISSECTOR_KEY_META) |
+-			  BIT(FLOW_DISSECTOR_KEY_VLAN) |
+-			  BIT(FLOW_DISSECTOR_KEY_CVLAN))) {
+-		pr_debug("%s: Unsupported key used: 0x%x\n", __func__,
++			~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_META) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
++			  BIT_ULL(FLOW_DISSECTOR_KEY_CVLAN))) {
++		pr_debug("%s: Unsupported key used: 0x%llx\n", __func__,
+ 			 d->used_keys);
+ 		return -EOPNOTSUPP;
+ 	}
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_vlan_prepare.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_vlan_prepare.c
+@@ -12,7 +12,7 @@
+ #include <net/tc_act/tc_mirred.h>
+ #include <net/datapath_api.h>
+ #include <net/datapath_api_vlan.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <linux/version.h>
+ #include <uapi/linux/tc_act/tc_vlan.h>
+ #include "../qos_tc_flower.h"
+@@ -181,8 +181,8 @@ static bool fwd_drop_action_parse(struct
+ 	int i;
+ 
+ 	flow_action_for_each(i, a, &f->rule->action) {
+-		if (dei && a->cookie)
+-			flt_set_dei(a->cookie->cookie, a->cookie->cookie_len,
++		if (dei && a->user_cookie)
++			flt_set_dei(a->user_cookie->cookie, a->user_cookie->cookie_len,
+ 				    dei);
+ 
+ 		/* DROP and PASS make no sense together */
+@@ -266,9 +266,9 @@ static void cookie_parse(struct net_devi
+ 	int i;
+ 
+ 	flow_action_for_each(i, a, &f->rule->action) {
+-		if (a->cookie) {
+-			u8 *p = a->cookie->cookie;
+-			u32 len = a->cookie->cookie_len;
++		if (a->user_cookie) {
++			u8 *p = a->user_cookie->cookie;
++			u32 len = a->user_cookie->cookie_len;
+ 			u64 hi = 0;
+ 			u64 lo = 0;
+ 
+--- a/drivers/net/datapath/toe/lgm_toe.c
++++ b/drivers/net/datapath/toe/lgm_toe.c
+@@ -40,6 +40,7 @@
+ #include <linux/skbuff.h>
+ #include <linux/spinlock.h>
+ #include <linux/if_pppox.h>
++#include <linux/if_vlan.h>
+ 
+ #include <net/datapath_api_gswip32.h>
+ #include <net/datapath_api_tx.h>
+@@ -202,7 +203,7 @@
+ /* change SZ_4 to SZ_8 if TOE_GCTRL_HDR_BUF_QUAD is set */
+ #define TSO_HDR_BUF_SZ          (TSO_HDR_BUF_LEN * SZ_4)
+ 
+-static int max_gso_sz = GSO_MAX_SIZE;
++static int max_gso_sz = GSO_LEGACY_MAX_SIZE;
+ 
+ module_param(max_gso_sz, int, S_IRUGO);
+ MODULE_PARM_DESC(max_gso_sz, "Max GSO size, max = 65536");
+@@ -1039,7 +1040,7 @@ static int find_free_lro_group(struct to
+ 			       const struct cpumask *cpumask)
+ {
+ 	u32 min_weight = LRO_PORT_PER_GROUP;
+-	struct cpumask *group_cpumask;
++	const struct cpumask *group_cpumask;
+ 	unsigned long bm;
+ 	int group = -1;
+ 	u32 weight;
+@@ -2605,7 +2606,7 @@ static int update_dp_spl_conn(enum DP_SP
+ 	return spl_id;
+ }
+ 
+-static int toe_remove(struct platform_device *pdev)
++static void toe_remove(struct platform_device *pdev)
+ {
+ 	struct toe_dev *toe = platform_get_drvdata(pdev);
+ 	void __iomem *gctrl_reg;
+@@ -2620,7 +2621,7 @@ static int toe_remove(struct platform_de
+ 	dp_register_tx(DP_TX_TSO, NULL, NULL);
+ 
+ 	if (!toe)
+-		return -ENODEV;
++		return;
+ 
+ 	pm_runtime_get_sync(toe->dev);
+ 	pm_runtime_put_noidle(toe->dev);
+@@ -2658,8 +2659,6 @@ static int toe_remove(struct platform_de
+ 			      toe->sram_sz);
+ 	if (toe->ddr_pool && toe->ddr_sz)
+ 		gen_pool_free(toe->ddr_pool, toe->ddr_va, toe->ddr_sz);
+-
+-	return 0;
+ }
+ 
+ static int toe_req_irq(struct platform_device *pdev, const char *name,
+@@ -2957,9 +2956,7 @@ static u64 get_pool_cfg(struct platform_
+ 	const int BITS_PER_POOL = 4;
+ 	const int BITS_OFFSET = 7;
+ 	struct device_node *node;
+-	struct property *p;
+ 	u64 pool_cfg = 0;
+-	const __be32 *c;
+ 	int pool = 0;
+ 	int pool_cnt;
+ 	int sizex;
+@@ -2968,7 +2965,7 @@ static u64 get_pool_cfg(struct platform_
+ 	pool_cnt = BITS_PER_TYPE(u64) / BITS_PER_POOL;
+ 	sizex = __ffs(DEFAULT_POOL) - BITS_OFFSET;
+ 	node = of_parse_phandle(pdev->dev.of_node, "buff-size", 0);
+-	of_property_for_each_u32(node, "mxl,bm-buff-pool-size", p, c, val) {
++	of_property_for_each_u32(node, "mxl,bm-buff-pool-size", val) {
+ 		unsigned long long field = __ffs(val) - BITS_OFFSET;
+ 		int mask = BIT(BITS_PER_POOL) - 1;
+ 
+@@ -3118,8 +3115,8 @@ static int toe_alloc_buf(struct toe_dev
+ 	}
+ 
+ 	/* Sanity check for module param */
+-	if (max_gso_sz > GSO_MAX_SIZE)
+-		max_gso_sz = GSO_MAX_SIZE;
++	if (max_gso_sz > GSO_LEGACY_MAX_SIZE)
++		max_gso_sz = GSO_LEGACY_MAX_SIZE;
+ 
+ 	toe->tso_active_ports = TSO_PORT_CNT;
+ 
+--- a/drivers/net/datapath/umt/umt.c
++++ b/drivers/net/datapath/umt/umt.c
+@@ -21,6 +21,7 @@
+ #include <linux/delay.h>
+ #include <linux/errno.h>
+ #include <linux/debugfs.h>
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
+@@ -1306,7 +1307,7 @@ static int umt_drv_probe(struct platform
+ 	return 0;
+ }
+ 
+-static int umt_drv_remove(struct platform_device *pdev)
++static void umt_drv_remove(struct platform_device *pdev)
+ {
+ 	struct umt_priv *priv;
+ 
+@@ -1314,8 +1315,6 @@ static int umt_drv_remove(struct platfor
+ 
+ 	debugfs_remove_recursive(priv->debugfs);
+ 	dev_info(&pdev->dev, "MaxLinear DATAPATH UMT driver remove!\n");
+-
+-	return 0;
+ }
+ 
+ static struct platform_driver umt_driver = {
+--- a/drivers/net/datapath/xpcs/xpcs.c
++++ b/drivers/net/datapath/xpcs/xpcs.c
+@@ -3479,12 +3479,12 @@ static int xpcs_probe(struct platform_de
+ 	return 0;
+ }
+ 
+-static int xpcs_release(struct platform_device *pdev)
++static void xpcs_release(struct platform_device *pdev)
+ {
+ 	struct xpcs_prv_data *pdata = platform_get_drvdata(pdev);
+ 
+ 	if (!pdata)
+-		return 0;
++		return;
+ 
+ 	xpcs_assert_reset(pdata);
+ 
+@@ -3495,8 +3495,6 @@ static int xpcs_release(struct platform_
+ 
+ 	if (pdata->clk)
+ 		clk_disable_unprepare(pdata->clk);
+-
+-	return 0;
+ }
+ 
+ static const struct xpcs_hw_config config_lgm = {
+--- a/drivers/net/datapath/xpcs/xpcs.h
++++ b/drivers/net/datapath/xpcs/xpcs.h
+@@ -22,6 +22,7 @@
+ #include <linux/types.h>
+ #include <linux/ethtool.h>
+ #include <linux/platform_device.h>
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ 
+ #define XPCS_DEV_NAME			"mxl_xpcs"
+--- a/drivers/net/datapath/xpcs/xpcs_sysfs.c
++++ b/drivers/net/datapath/xpcs/xpcs_sysfs.c
+@@ -1239,10 +1239,12 @@ static struct attribute *xpcs_attrs[] =
+ 	NULL,
+ };
+ 
+-ATTRIBUTE_GROUPS(xpcs);
++static const struct attribute_group xpcs_group = {
++	.attrs = xpcs_attrs,
++};
+ 
+ int xpcs_sysfs_init(struct xpcs_prv_data *priv)
+ {
+-	return devm_device_add_groups(priv->dev, xpcs_groups);
++	return devm_device_add_group(priv->dev, &xpcs_group);
+ }
+ 
+--- a/drivers/net/ethernet/mxl/mxl_eth_drv.c
++++ b/drivers/net/ethernet/mxl/mxl_eth_drv.c
+@@ -36,6 +36,7 @@
+ #include <linux/of_mdio.h>
+ #include <linux/of_irq.h>
+ #include <linux/of_device.h>
++#include <linux/of_platform.h>
+ #include <linux/thermal.h>
+ #include <linux/bitmap.h>
+ #include <linux/phy.h>
+@@ -502,18 +503,20 @@ static void phy_serdes_on(struct net_dev
+ }
+ #endif
+ 
+-static int gpy2xx_eee_get(struct net_device *dev, struct ethtool_eee *data)
++static int gpy2xx_eee_get(struct net_device *dev, struct ethtool_keee *data)
+ {
+ 	/* if link partner does not advertise 2.5G, it may advertise 2.5G EEE
+ 	 * by mistake.
+ 	 */
+ 	if (!linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+ 			       dev->phydev->lp_advertising)) {
+-		data->lp_advertised &= ~SUPPORTED_2500baseX_Full;
+-		data->eee_active = !!(data->advertised & data->lp_advertised);
++		linkmode_clear_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
++				   data->lp_advertised);
++		data->eee_active = linkmode_intersects(data->advertised,
++						       data->lp_advertised);
+ 	}
+ 
+-	if (data->advertised) {
++	if (!linkmode_empty(data->advertised)) {
+ 		data->eee_enabled = 1;
+ 		data->tx_lpi_enabled = 1;
+ 	}
+@@ -522,7 +525,7 @@ static int gpy2xx_eee_get(struct net_dev
+ }
+ 
+ static int ethtool_eee_get(struct net_device *dev,
+-			   struct ethtool_eee *eee_data)
++			   struct ethtool_keee *eee_data)
+ {
+ 	int ret;
+ 	struct eth_priv *priv = netdev_priv(dev);
+@@ -542,7 +545,7 @@ static int ethtool_eee_get(struct net_de
+ 		return gpy2xx_eee_get(dev, eee_data);
+ 	}
+ 
+-	if (priv->xgmac_id < MAC_2)
++	if (priv->xgmac_id < MAC_IDX_2)
+ 		return 0;
+ 
+ 	ops = gsw_get_mac_ops(0, priv->xgmac_id);
+@@ -558,7 +561,7 @@ static int ethtool_eee_get(struct net_de
+ }
+ 
+ static int  ethtool_eee_set(struct net_device *dev,
+-			    struct ethtool_eee *eee_data)
++			    struct ethtool_keee *eee_data)
+ {
+ 	int ret;
+ 	struct eth_priv *priv = netdev_priv(dev);
+@@ -576,7 +579,7 @@ static int  ethtool_eee_set(struct net_d
+ 	if (is_p34x(dev->phydev))
+ 		return 0;
+ 
+-	if (priv->xgmac_id < MAC_2)
++	if (priv->xgmac_id < MAC_IDX_2)
+ 		return 0;
+ 
+ 	ops = gsw_get_mac_ops(0, priv->xgmac_id);
+@@ -1083,7 +1086,7 @@ static int eth_set_mac_address(struct ne
+ 	if (!is_valid_ether_addr(addr->sa_data))
+ 		return -EINVAL;
+ 
+-	memcpy(dev->dev_addr, addr->sa_data, dev->addr_len);
++	dev_addr_set(dev, addr->sa_data);
+ 
+ 	if (priv->xgmac_id >= 0) {
+ 		struct mac_ops *ops;
+@@ -1987,52 +1990,11 @@ static enum xpcs_mode_t mac_phy_int_to_x
+ 	return xpcs_mode;
+ }
+ 
+-static void mac_validate(struct phylink_config *config,
+-			 unsigned long *supported,
+-			 struct phylink_link_state *state)
+-{
+-	struct net_device *ndev = to_net_dev(config->dev);
+-	struct eth_priv *priv = netdev_priv(ndev);
+-	__ETHTOOL_DECLARE_LINK_MODE_MASK(mask) = { 0, };
+-
+-	if (state->interface != PHY_INTERFACE_MODE_NA &&
+-	    state->interface != PHY_INTERFACE_MODE_SGMII &&
+-	    state->interface != PHY_INTERFACE_MODE_10GBASER &&
+-	    state->interface != PHY_INTERFACE_MODE_10GKR &&
+-	    state->interface != PHY_INTERFACE_MODE_USXGMII &&
+-	    state->interface != PHY_INTERFACE_MODE_2500BASEX &&
+-	    state->interface != PHY_INTERFACE_MODE_1000BASEX) {
+-		netdev_err(ndev, "cannot use PHY mode %s, supported: %s\n",
+-			   phy_modes(state->interface),
+-			   phy_modes(priv->phy_mode));
+-		bitmap_zero(supported, __ETHTOOL_LINK_MODE_MASK_NBITS);
+-		return;
+-	}
+-
+-	phylink_set(mask, 10baseT_Half);
+-	phylink_set(mask, 10baseT_Full);
+-	phylink_set(mask, 100baseT_Half);
+-	phylink_set(mask, 100baseT_Full);
+-	phylink_set(mask, 1000baseT_Full);
+-	phylink_set(mask, 2500baseT_Full);
+-	phylink_set(mask, 10000baseT_Full);
+-
+-	if (!bitmap_intersects(supported, mask,
+-			       __ETHTOOL_LINK_MODE_MASK_NBITS))
+-		netdev_warn(ndev, "No supported link modes in 0x%lx\n",
+-			    *supported);
+-
+-	if (!bitmap_intersects(state->advertising, mask,
+-			       __ETHTOOL_LINK_MODE_MASK_NBITS))
+-		netdev_warn(ndev, "No supported link modes in adv 0x%lx\n",
+-			    *supported);
+-}
+-
+-static void mac_pcs_get_state(struct phylink_config *config,
++static void mac_pcs_get_state(struct phylink_pcs *pcs, unsigned int neg_mode,
+ 			      struct phylink_link_state *state)
+ {
+-	struct net_device *ndev = to_net_dev(config->dev);
+-	struct eth_priv *priv = netdev_priv(ndev);
++	struct eth_priv *priv = container_of(pcs, struct eth_priv, phylink_pcs);
++	struct net_device *ndev = priv->net_dev;
+ 	struct platform_device *pdev;
+ 	struct xpcs_ops *xpcs_ops;
+ 	enum xpcs_mode_t xpcs_mode;
+@@ -2077,11 +2039,78 @@ static void mac_pcs_get_state(struct phy
+ 		 state->link);
+ }
+ 
+-static void mac_an_restart(struct phylink_config *config)
++static int mac_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
++			  phy_interface_t interface,
++			  const unsigned long *advertising,
++			  bool permit_pause_to_mac)
++{
++	return 0;
++}
++
++static void mac_an_restart(struct phylink_pcs *pcs)
+ {
+ 	/* Not Supported */
+ }
+ 
++static int mac_xpcs_reinit(struct net_device *ndev, struct platform_device *pdev,
++			   phy_interface_t interface, int speed, u32 link)
++{
++	enum xpcs_mode_t xpcs_mode;
++	struct xpcs_ops *ops;
++
++	ops = xpcs_pdev_ops(pdev);
++	if (IS_ERR_OR_NULL(ops)) {
++		pr_err("xpcs_ops get fail for dev %s\n", ndev->name);
++		return -ENODEV;
++	}
++
++	xpcs_mode = mac_phy_int_to_xpcs_mode(interface, speed);
++	if (xpcs_mode == XPCS_MODE_MAX) {
++		dev_err(&ndev->dev,
++			"Incorrect xpcs_mode %u for phy interface %d\n",
++			xpcs_mode, interface);
++		return 0;
++	}
++
++	return ops->reinit_xpcs(&pdev->dev, xpcs_mode, link);
++}
++
++static void mac_pcs_link_up(struct phylink_pcs *pcs, unsigned int neg_mode,
++			    phy_interface_t interface, int speed, int duplex)
++{
++	struct eth_priv *priv = container_of(pcs, struct eth_priv, phylink_pcs);
++	struct net_device *ndev = priv->net_dev;
++	struct platform_device *pdev;
++
++	if ((neg_mode & PHYLINK_PCS_NEG_INBAND) || !priv->xpcs_node)
++		return;
++
++	pdev = of_find_device_by_node(priv->xpcs_node);
++	if (!pdev)
++		return;
++
++	if (mac_xpcs_reinit(ndev, pdev, interface, speed, 1) < 0)
++		pr_err("xpcs_reinit failed for dev %s\n", ndev->name);
++
++	put_device(&pdev->dev);
++}
++
++static const struct phylink_pcs_ops phylink_pcs_ops = {
++	.pcs_get_state = mac_pcs_get_state,
++	.pcs_config = mac_pcs_config,
++	.pcs_an_restart = mac_an_restart,
++	.pcs_link_up = mac_pcs_link_up,
++};
++
++static struct phylink_pcs *mac_select_pcs(struct phylink_config *config,
++					  phy_interface_t interface)
++{
++	struct net_device *ndev = to_net_dev(config->dev);
++	struct eth_priv *priv = netdev_priv(ndev);
++
++	return &priv->phylink_pcs;
++}
++
+ static void mac_config(struct phylink_config *config,
+ 		       unsigned int mode,
+ 		       const struct phylink_link_state *state)
+@@ -2090,8 +2119,6 @@ static void mac_config(struct phylink_co
+ 	struct net_device *ndev = to_net_dev(config->dev);
+ 	struct eth_priv *priv = netdev_priv(ndev);
+ 	struct platform_device *pdev;
+-	enum xpcs_mode_t xpcs_mode;
+-	struct xpcs_ops *ops;
+ 	struct mac_ops *mac_ops;
+ 
+ 	/* SGMII is in-band mode(side band signal)? If so the MAC receives
+@@ -2118,20 +2145,8 @@ static void mac_config(struct phylink_co
+ 	if (mac_ops && mac_ops->mac_config_mode)
+ 		mac_ops->mac_config_mode(mac_ops, state->interface);
+ 
+-	ops = xpcs_pdev_ops(pdev);
+-	if (IS_ERR_OR_NULL(ops)) {
+-		put_device(&pdev->dev);	/* reference taken by of_find_device_by_node */
+-		pr_err("xpcs_ops get fail for dev %s\n", ndev->name);
+-		return;
+-	}
+-
+-	xpcs_mode = mac_phy_int_to_xpcs_mode(state->interface, state->speed);
+-	if (xpcs_mode != XPCS_MODE_MAX)
+-		ret = ops->reinit_xpcs(&pdev->dev, xpcs_mode, state->link);
+-	else
+-		dev_err(&ndev->dev,
+-			"Incorrect xpcs_mode %u for phy interface %d\n",
+-			xpcs_mode, state->interface);
++	ret = mac_xpcs_reinit(ndev, pdev, state->interface, state->speed,
++			      state->link);
+ 
+ 	put_device(&pdev->dev);	/* reference taken by of_find_device_by_node */
+ 	pr_debug("%s: name: %s i: %d speed: %d duplex: %d link: %d\n",
+@@ -2202,9 +2217,9 @@ static void mac_link_up(struct phylink_c
+ 			phy_interface_t interface, int speed, int duplex,
+ 			bool tx_pause, bool rx_pause)
+ {
+-#if IS_ENABLED(CONFIG_MXL_ETH_THERMAL)
+ 	struct net_device *ndev = to_net_dev(config->dev);
+ 	struct eth_priv *priv = netdev_priv(ndev);
++#if IS_ENABLED(CONFIG_MXL_ETH_THERMAL)
+ 	struct eth_thermal *thermal = &priv->hw->thermal;
+ 
+ 	if (!priv || !priv->hw)
+@@ -2265,9 +2280,7 @@ static void mac_link_up(struct phylink_c
+ }
+ 
+ static const struct phylink_mac_ops phylink_ops = {
+-	.validate = mac_validate,
+-	.mac_pcs_get_state = mac_pcs_get_state,
+-	.mac_an_restart = mac_an_restart,
++	.mac_select_pcs = mac_select_pcs,
+ 	.mac_config = mac_config,
+ 	.mac_link_down = mac_link_down,
+ 	.mac_link_up = mac_link_up,
+@@ -2290,6 +2303,23 @@ static int phylink_setup(struct eth_priv
+ 
+ 	priv->phylink_config.dev = &priv->net_dev->dev;
+ 	priv->phylink_config.type = PHYLINK_NETDEV;
++	priv->phylink_config.mac_capabilities = MAC_SYM_PAUSE | MAC_ASYM_PAUSE |
++						MAC_10 | MAC_100 | MAC_1000 |
++						MAC_2500FD | MAC_5000FD |
++						MAC_10000FD;
++	__set_bit(PHY_INTERFACE_MODE_SGMII,
++		  priv->phylink_config.supported_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_10GBASER,
++		  priv->phylink_config.supported_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_10GKR,
++		  priv->phylink_config.supported_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_USXGMII,
++		  priv->phylink_config.supported_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_2500BASEX,
++		  priv->phylink_config.supported_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_1000BASEX,
++		  priv->phylink_config.supported_interfaces);
++	priv->phylink_pcs.ops = &phylink_pcs_ops;
+ 
+ 	if (priv->has_phy)
+ 		phylink = phylink_create(&priv->phylink_config, priv->pdev->dev.fwnode,
+@@ -2785,13 +2815,12 @@ static void eth_drv_shutdown(struct plat
+ 	}
+ }
+ 
+-static int eth_drv_remove(struct platform_device *pdev)
++static void eth_drv_remove(struct platform_device *pdev)
+ {
+ 	/* Just do the exit */
+ 	sysfs_serdes_control_exit();
+ 	unregister_netdevice_notifier(&netdevice_notifier);
+ 	eth_drv_exit(pdev);
+-	return 0;
+ }
+ 
+ static const struct eth_net_soc_data lgm_net_data = {
+--- a/drivers/net/ethernet/mxl/mxl_eth_drv.h
++++ b/drivers/net/ethernet/mxl/mxl_eth_drv.h
+@@ -63,6 +63,7 @@ struct eth_priv {
+ 	struct platform_device *pdev;
+ 	struct phylink *phylink;
+ 	struct phylink_config phylink_config;
++	struct phylink_pcs phylink_pcs;
+ 	bool has_phy;
+ 	phy_interface_t phy_mode;
+ 	struct device_node *dn;
+--- a/drivers/net/ppa/ppa_hook.c
++++ b/drivers/net/ppa/ppa_hook.c
+@@ -32,6 +32,10 @@
+ #include <linux/skbuff.h>
+ #include <linux/netfilter_ipv6.h>
+ #include <linux/netfilter_bridge.h>
++#include <linux/siphash.h>
++#include <net/hotdata.h>
++#include <net/netdev_rx_queue.h>
++#include <net/rps.h>
+ #include <net/netfilter/nf_conntrack_acct.h>
+ #include <soc/mxl/mxl_skb_ext.h>
+ #include <uapi/linux/pkt_sched.h>
+@@ -357,25 +361,22 @@ EXPORT_SYMBOL(ppa_ip6_route_output);
+ /* calculate teh hash for the conntrack 			 */
+ /* copied from the nf_conntrack_core.c function hash_conntrack_raw*/
+ /* needs to be updated if the original function is updated */
+-static unsigned int ppa_nf_conntrack_hash_rnd;
++static siphash_key_t ppa_nf_conntrack_hash_rnd;
+ 
+ u32 ppa_hash_conntrack_raw(const struct nf_conntrack_tuple *tuple,
+ 		const struct net *net)
+ {
+-	unsigned int n;
+-	u32 seed;
++	siphash_key_t key;
+ 
+ 	get_random_once(&ppa_nf_conntrack_hash_rnd, sizeof(ppa_nf_conntrack_hash_rnd));
+ 
+-	/* The direction must be ignored, so we hash everything up to the
+-	 * destination ports (which is a multiple of 4) and treat the last
+-	 * three bytes manually.
+-	 */
+-	seed = ppa_nf_conntrack_hash_rnd ^ net_hash_mix(net);
+-	n = (sizeof(tuple->src) + sizeof(tuple->dst.u3)) / sizeof(u32);
+-	return jhash2((u32 *)tuple, n, seed ^
+-			(((__force __u16)tuple->dst.u.all << 16) |
+-			 tuple->dst.protonum));
++	key = ppa_nf_conntrack_hash_rnd;
++	key.key[1] ^= net_hash_mix(net);
++
++	/* The direction must be ignored, so the hash ends before it. */
++	return siphash((void *)tuple,
++		       offsetofend(struct nf_conntrack_tuple, dst.__nfct_hash_offsetend),
++		       &key);
+ }
+ EXPORT_SYMBOL_GPL(ppa_hash_conntrack_raw);
+ 
+@@ -393,7 +394,8 @@ resubmit:
+ 	if (ipprot) {
+ 		if (!ipprot->no_policy) {
+ 			if (!xfrm4_policy_check(NULL, XFRM_POLICY_IN, skb)) {
+-				kfree_skb(skb);
++				kfree_skb_reason(skb,
++						 SKB_DROP_REASON_XFRM_POLICY);
+ 				pr_err("%s:%d xfrm4_policy_check failed!\n",
+ 				       __func__, __LINE__);
+ 				goto out;
+@@ -436,9 +438,11 @@ resubmit_v6:
+ resubmit_v6_final:
+ 	ip6prot = rcu_dereference(inet6_protos[protocol]);
+ 	if (ip6prot) {
+-		if (!(ip6prot->flags & INET6_PROTO_NOPOLICY) &&
+-		    !xfrm6_policy_check(NULL, XFRM_POLICY_IN, skb))
+-			goto discard;
++		if (!(ip6prot->flags & INET6_PROTO_NOPOLICY)) {
++			if (!xfrm6_policy_check(NULL, XFRM_POLICY_IN, skb))
++				goto discard;
++			nf_reset_ct(skb);
++		}
+ 		ret = ip6prot->handler(skb);
+ 		if (ret > 0) {
+ 			if (ip6prot->flags & INET6_PROTO_FINAL) {
+@@ -765,14 +769,39 @@ EXPORT_SYMBOL(ppa_nf_ct_refresh_acct);
+ 
+ 
+ #ifdef CONFIG_RFS_ACCEL
++static u32 ppa_rfs_slot(u32 hash, const struct rps_dev_flow_table *flow_table)
++{
++	return hash_32(hash, flow_table->log);
++}
++
++static bool ppa_rps_flow_is_active(struct rps_dev_flow *rflow,
++				   struct rps_dev_flow_table *flow_table,
++				   unsigned int cpu)
++{
++	unsigned int flow_last_active;
++	unsigned int sd_input_head;
++
++	if (cpu >= nr_cpu_ids)
++		return false;
++
++	sd_input_head = READ_ONCE(per_cpu(softnet_data, cpu).input_queue_head);
++	flow_last_active = READ_ONCE(rflow->last_qtail);
++
++	return (int)(sd_input_head - flow_last_active) <
++		(int)(10 << flow_table->log);
++}
++
+ static struct rps_dev_flow * ppa_set_rps_cpu(struct net_device *dev, struct sk_buff *skb,
+-            struct rps_dev_flow *rflow, u16 next_cpu)
++            struct rps_dev_flow *rflow, u16 next_cpu, u32 hash)
+ {
+ 	if (next_cpu < nr_cpu_ids) {
++		u32 head;
+ #ifdef CONFIG_RFS_ACCEL
+ 		struct netdev_rx_queue *rxqueue;
+ 		struct rps_dev_flow_table *flow_table;
+ 		struct rps_dev_flow *old_rflow;
++		struct rps_dev_flow *tmp_rflow;
++		unsigned int tmp_cpu;
+ 		u32 flow_id;
+ 		u16 rxq_index;
+ 		int rc;
+@@ -789,23 +818,37 @@ static struct rps_dev_flow * ppa_set_rps
+ 		flow_table = rcu_dereference(rxqueue->rps_flow_table);
+ 		if (!flow_table)
+ 			goto out;
+-		flow_id = skb_get_hash(skb) & flow_table->mask;
++		flow_id = ppa_rfs_slot(hash, flow_table);
++		tmp_rflow = &flow_table->flows[flow_id];
++		tmp_cpu = READ_ONCE(tmp_rflow->cpu);
++
++		if (READ_ONCE(tmp_rflow->filter) != RPS_NO_FILTER) {
++			if (ppa_rps_flow_is_active(tmp_rflow, flow_table,
++						   tmp_cpu)) {
++				if (hash != READ_ONCE(tmp_rflow->hash) ||
++				    next_cpu == tmp_cpu)
++					goto out;
++			}
++		}
++
+ 		rc = dev->netdev_ops->ndo_rx_flow_steer(dev, skb,
+ 				rxq_index, flow_id);
+ 		if (rc < 0)
+ 			goto out;
+ 		old_rflow = rflow;
+-		rflow = &flow_table->flows[flow_id];
+-		rflow->filter = rc;
+-		if (old_rflow->filter == rflow->filter)
+-			old_rflow->filter = RPS_NO_FILTER;
++		rflow = tmp_rflow;
++		WRITE_ONCE(rflow->filter, rc);
++		WRITE_ONCE(rflow->hash, hash);
++
++		if (old_rflow->filter == rc)
++			WRITE_ONCE(old_rflow->filter, RPS_NO_FILTER);
+ out:
+ #endif
+-		rflow->last_qtail =
+-			per_cpu(softnet_data, next_cpu).input_queue_head;
++		head = READ_ONCE(per_cpu(softnet_data, next_cpu).input_queue_head);
++		rps_input_queue_tail_save(&rflow->last_qtail, head);
+ 	}
+ 
+-	rflow->cpu = next_cpu;
++	WRITE_ONCE(rflow->cpu, next_cpu);
+ 	return rflow;
+ }
+ 
+@@ -845,23 +888,23 @@ int ppa_get_rps_cpu(struct net_device *d
+ 	if (!hash)
+ 		goto done;
+ 
+-	sock_flow_table = rcu_dereference(rps_sock_flow_table);
++	sock_flow_table = rcu_dereference(net_hotdata.rps_sock_flow_table);
+ 	if (flow_table && sock_flow_table) {
+ 		struct rps_dev_flow *rflow;
+ 		u32 next_cpu;
+ 		u32 ident;
+ 
+ 		/* First check into global flow table if there is a match */
+-		ident = sock_flow_table->ents[hash & sock_flow_table->mask];
+-		if ((ident ^ hash) & ~rps_cpu_mask)
++		ident = READ_ONCE(sock_flow_table->ents[hash & sock_flow_table->mask]);
++		if ((ident ^ hash) & ~net_hotdata.rps_cpu_mask)
+ 			goto try_rps;
+ 
+-		next_cpu = ident & rps_cpu_mask;
++		next_cpu = ident & net_hotdata.rps_cpu_mask;
+ 
+ 		/* OK, now we know there is a match,
+ 		 * we can look at the local (per receive queue) flow table
+ 		 */
+-		rflow = &flow_table->flows[hash & flow_table->mask];
++		rflow = &flow_table->flows[ppa_rfs_slot(hash, flow_table)];
+ 		tcpu = rflow->cpu;
+ 
+ 		/*
+@@ -877,10 +920,10 @@ int ppa_get_rps_cpu(struct net_device *d
+ 		 */
+ 		if (unlikely(tcpu != next_cpu) &&
+ 				(tcpu >= nr_cpu_ids || !cpu_online(tcpu) ||
+-				 ((int)(per_cpu(softnet_data, tcpu).input_queue_head -
++				 ((int)(READ_ONCE(per_cpu(softnet_data, tcpu).input_queue_head) -
+ 					 rflow->last_qtail)) >= 0)) {
+ 			tcpu = next_cpu;
+-			rflow = ppa_set_rps_cpu(dev, skb, rflow, next_cpu);
++			rflow = ppa_set_rps_cpu(dev, skb, rflow, next_cpu, hash);
+ 		}
+ 
+ 		if (tcpu < nr_cpu_ids && cpu_online(tcpu)) {
+--- a/drivers/net/ppv4/Makefile
++++ b/drivers/net/ppv4/Makefile
+@@ -15,35 +15,35 @@ TARGET := pp_drv
+ ccflags-y += -Wall -Werror -Wimplicit-fallthrough=3
+ # Add PP include directories
+ # Dev
+-ccflags-y += -I$(srctree)/$(src)/pp-dev
++ccflags-y += -I$(src)/pp-dev
+ # Tools
+-ccflags-y += -I$(srctree)/$(src)/pp-tools/logger
+-ccflags-y += -I$(srctree)/$(src)/pp-tools/unit-test
+-ccflags-y += -I$(srctree)/$(src)/pp-tools/elf-parser
+-ccflags-y += -I$(srctree)/$(src)/pp-tools/debugfs
++ccflags-y += -I$(src)/pp-tools/logger
++ccflags-y += -I$(src)/pp-tools/unit-test
++ccflags-y += -I$(src)/pp-tools/elf-parser
++ccflags-y += -I$(src)/pp-tools/debugfs
+ # HAL
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/infra
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/session-info
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/field-vector
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/descriptor
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/port-distributor
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/receive-packet-buffer
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/classifier
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/checker
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/modifier
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/rx-dma
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/buffer-manager
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/parser
+-ccflags-y += -I$(srctree)/$(src)/pp-hal/micro-controller
++ccflags-y += -I$(src)/pp-hal/infra
++ccflags-y += -I$(src)/pp-hal/session-info
++ccflags-y += -I$(src)/pp-hal/field-vector
++ccflags-y += -I$(src)/pp-hal/descriptor
++ccflags-y += -I$(src)/pp-hal/port-distributor
++ccflags-y += -I$(src)/pp-hal/receive-packet-buffer
++ccflags-y += -I$(src)/pp-hal/classifier
++ccflags-y += -I$(src)/pp-hal/checker
++ccflags-y += -I$(src)/pp-hal/modifier
++ccflags-y += -I$(src)/pp-hal/rx-dma
++ccflags-y += -I$(src)/pp-hal/buffer-manager
++ccflags-y += -I$(src)/pp-hal/parser
++ccflags-y += -I$(src)/pp-hal/micro-controller
+ # API
+-ccflags-y += -I$(srctree)/$(src)/pp-api/pp-port-mgr
+-ccflags-y += -I$(srctree)/$(src)/pp-api/pp-buffer-mgr
+-ccflags-y += -I$(srctree)/$(src)/pp-api/pp-qos-mgr
+-ccflags-y += -I$(srctree)/$(src)/pp-api/pp-misc
+-ccflags-y += -I$(srctree)/$(src)/pp-api/pp-session-mgr
++ccflags-y += -I$(src)/pp-api/pp-port-mgr
++ccflags-y += -I$(src)/pp-api/pp-buffer-mgr
++ccflags-y += -I$(src)/pp-api/pp-qos-mgr
++ccflags-y += -I$(src)/pp-api/pp-misc
++ccflags-y += -I$(src)/pp-api/pp-session-mgr
+ # Headers
+-ccflags-y += -I$(srctree)/$(src)/pp-headers
+-ccflags-y += -I$(srctree)/$(src)/pp-rdl-headers
++ccflags-y += -I$(src)/pp-headers
++ccflags-y += -I$(src)/pp-rdl-headers
+ ccflags-y += -I$(PKG_CONFIG_SYSROOT_DIR)/$(includedir)/pp
+ 
+ # Add other modules symbols --- @TODO : to remove and test
+--- a/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr.c
++++ b/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr.c
+@@ -6063,8 +6063,8 @@ static s32 __smgr_db_caches_init(struct
+ 	/* allocate work args cache */
+ 	db->work_args_cache =
+ 		kmem_cache_create("smgr_work_args", sizeof(union work_args), 0,
+-				  SLAB_HWCACHE_ALIGN | SLAB_MEM_SPREAD |
+-				  SLAB_TEMPORARY | SLAB_PANIC, NULL);
++				  SLAB_HWCACHE_ALIGN | SLAB_TEMPORARY |
++				  SLAB_PANIC, NULL);
+ 	if (unlikely(!db->work_args_cache)) {
+ 		pr_err("Allocating work args cache failed\n");
+ 		return -ENOMEM;
+--- a/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_syncq.c
++++ b/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_syncq.c
+@@ -905,16 +905,14 @@ unlock:
+  */
+ static void __sq_timers_setup(struct sq_entry *sq)
+ {
+-	hrtimer_init(&sq->lspp_rcv_timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL_SOFT);
+-	sq->lspp_rcv_timer.function = __sq_lspp_rcv_cb_timer;
++	hrtimer_setup(&sq->lspp_rcv_timer, __sq_lspp_rcv_cb_timer,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
+ 
+-	hrtimer_init(&sq->lspp_sent_timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL_SOFT);
+-	sq->lspp_sent_timer.function = __sq_lspp_sent_cb_timer;
++	hrtimer_setup(&sq->lspp_sent_timer, __sq_lspp_sent_cb_timer,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
+ 
+-	hrtimer_init(&sq->done_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
+-	sq->done_timer.function = __sq_done_cb_timer;
++	hrtimer_setup(&sq->done_timer, __sq_done_cb_timer, CLOCK_MONOTONIC,
++		      HRTIMER_MODE_REL_SOFT);
+ }
+ 
+ /*****************************************************************************/
+--- a/drivers/net/ppv4/pp-dev/pp_dev.c
++++ b/drivers/net/ppv4/pp-dev/pp_dev.c
+@@ -20,7 +20,7 @@
+ #include <linux/version.h>
+ #include <linux/platform_device.h>
+ #include <linux/device.h>
+-#include <linux/of_device.h>
++#include <linux/mod_devicetable.h>
+ #include <linux/kernel.h>
+ #include <linux/errno.h>
+ #include <linux/init.h>
+@@ -50,7 +50,7 @@
+ 	CONST2STR(PP_VER_MINOR)
+ 
+ static int __pp_dev_probe(struct platform_device *pdev);
+-static int __pp_dev_remove(struct platform_device *pdev);
++static void __pp_dev_remove(struct platform_device *pdev);
+ 
+ static struct device *dev;
+ static u32 hw_clk;
+@@ -639,15 +639,13 @@ out:
+  * @brief Platform driver remove function, free all resources
+  *        that was used by the driver
+  * @note Doesn't change any HW configuration or registers
+- *
+- * @return int 0 on success
+  */
+-static int __pp_dev_remove(struct platform_device *pdev)
++static void __pp_dev_remove(struct platform_device *pdev)
+ {
+ 	struct pp_dev_priv *priv = platform_get_drvdata(pdev);
+ 
+ 	if (unlikely(ptr_is_null(priv)))
+-		return 0;
++		return;
+ 
+ 	priv->ready = false;
+ 
+@@ -666,8 +664,6 @@ static int __pp_dev_remove(struct platfo
+ 	kobject_put(priv->pp_sysfs_dir);
+ 
+ 	platform_set_drvdata(pdev, NULL);
+-
+-	return 0;
+ }
+ 
+ /**
+--- a/drivers/net/ppv4/pp-dev/pp_dts.c
++++ b/drivers/net/ppv4/pp-dev/pp_dts.c
+@@ -18,7 +18,7 @@
+  */
+ 
+ #include <linux/platform_device.h>
+-#include <linux/of_device.h>
++#include <linux/of_platform.h>
+ #include <linux/of_address.h>
+ #include <linux/device.h>
+ #include <linux/kernel.h>
+--- a/drivers/net/ppv4/pp-hal/classifier/classifier_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/classifier/classifier_debugfs.c
+@@ -95,7 +95,7 @@ void cls_dbg_fv_gmask_reset(char *cmd_bu
+ 	u32  mask[CLS_FV_MSK_NUM_REGS];
+ 	bool reset;
+ 
+-	if (strtobool(cmd_buf, &reset)) {
++	if (kstrtobool(cmd_buf, &reset)) {
+ 		pr_err("strtobool error\n");
+ 		return;
+ 	}
+@@ -462,7 +462,7 @@ void cls_dbg_lu_stats_reset(char *cmd_bu
+ {
+ 	bool reset;
+ 
+-	if (strtobool(cmd_buf, &reset)) {
++	if (kstrtobool(cmd_buf, &reset)) {
+ 		pr_err("strtobool error\n");
+ 		return;
+ 	}
+--- a/drivers/net/ppv4/pp-hal/micro-controller/uc.c
++++ b/drivers/net/ppv4/pp-hal/micro-controller/uc.c
+@@ -2380,7 +2380,7 @@ s32 uc_init_fat(struct uc_init_params *p
+ 	}
+ 
+ 	pr_debug("blocks_map: %*pbl\n", (u32)BIT(UC_FAT_NUM_BITS), blocks_map);
+-	bitmap_for_each_set_region(blocks_map, i, j, 0, BIT(UC_FAT_NUM_BITS)) {
++	for_each_set_bitrange(i, j, blocks_map, BIT(UC_FAT_NUM_BITS)) {
+ 		addr = PP_FIELD_PREP(fat->msb_msk, i);
+ 		sz = (j - i) * fat->win_sz;
+ 		pr_debug("Add Block [%u, %u] address %#llx, sz %#zx\n", i, j,
+--- a/drivers/phy/intel/phy-wan-xpcs.c
++++ b/drivers/phy/intel/phy-wan-xpcs.c
+@@ -252,7 +252,7 @@ static int wan_xpcs_phy_debugfs_init(str
+ {
+ 	char wan_xpcs_dir[64] = {0};
+ 
+-	strlcpy(wan_xpcs_dir, priv->dev->of_node->name, sizeof(wan_xpcs_dir));
++	strscpy(wan_xpcs_dir, priv->dev->of_node->name, sizeof(wan_xpcs_dir));
+ 	priv->debugfs = debugfs_create_dir(wan_xpcs_dir, NULL);
+ 
+ 	if (IS_ERR_OR_NULL(priv->debugfs))
+@@ -289,6 +289,7 @@ static int wan_xpcs_phy_debugfs_exit(str
+ #endif /* CONFIG_DEBUG_FS */
+ 
+ #define PCIE_PHY_POLL_CNT      5000
++void phy_serdes_dig_ovrd(struct phy *phy);
+ void phy_serdes_dig_ovrd(struct phy *phy)
+ {
+ 	struct wan_xpcs_phy *priv = phy_get_drvdata(phy);
+@@ -532,9 +533,9 @@ static int wan_xpcs_phy_probe(struct pla
+ 	return 0;
+ }
+ 
+-static int wan_xpcs_phy_remove(struct platform_device *pdev)
++static void wan_xpcs_phy_remove(struct platform_device *pdev)
+ {
+-	return wan_xpcs_phy_debugfs_exit(platform_get_drvdata(pdev));
++	wan_xpcs_phy_debugfs_exit(platform_get_drvdata(pdev));
+ }
+ 
+ static int prx300_wan_xpcs_phy_reg_init(struct wan_xpcs_phy *priv)
+--- a/drivers/platform/x86/mxl_epu.c
++++ b/drivers/platform/x86/mxl_epu.c
+@@ -19,6 +19,7 @@
+ 
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
++#include <linux/cpu.h>
+ #include <linux/debugfs.h>
+ #include <linux/interrupt.h>
+ #include <linux/iopoll.h>
+@@ -30,6 +31,7 @@
+ #include <linux/of_device.h>
+ #include <linux/of_address.h>
+ #include <linux/platform_data/lgm_epu.h>
++#include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_qos.h>
+ #include <linux/regmap.h>
+@@ -2291,12 +2293,6 @@ static const struct attribute_group epu_
+ 	.attrs = epu_adp_attrs,
+ };
+ 
+-static const struct attribute_group *epu_attr_groups[] = {
+-	&epu_adp_attr_group,
+-	&epu_telemetry_attr_group,
+-	NULL,
+-};
+-
+ static void epu_init(struct epu_device *edev)
+ {
+ 	struct regmap *gen_regmap = edev->gen_regmap;
+@@ -2445,7 +2441,13 @@ static int epu_probe(struct platform_dev
+ 		return ret;
+ 	}
+ 
+-	ret = devm_device_add_groups(dev, epu_attr_groups);
++	ret = devm_device_add_group(dev, &epu_adp_attr_group);
++	if (ret) {
++		dev_err(dev, "unable to create sysfs version group\n");
++		return ret;
++	}
++
++	ret = devm_device_add_group(dev, &epu_telemetry_attr_group);
+ 	if (ret) {
+ 		dev_err(dev, "unable to create sysfs version group\n");
+ 		return ret;
+--- a/drivers/soc/mxl/lgm_fw_download.c
++++ b/drivers/soc/mxl/lgm_fw_download.c
+@@ -23,6 +23,7 @@
+ #include <linux/init.h>
+ #include <linux/log2.h>
+ #include <linux/kernel.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/of_device.h>
+ #include <soc/mxl/mxl_sec.h>
+--- a/drivers/soc/mxl/mxl_skb_ext.c
++++ b/drivers/soc/mxl/mxl_skb_ext.c
+@@ -267,7 +267,7 @@ EXPORT_SYMBOL(mxl_skb_ext_del);
+  * @return number of active ext_ids
+  * @note used by debugfs
+  */
+-unsigned int get_ext_ids_info(struct mxl_ext_id ext_ids[MXL_SKB_EXTS_MAX])
++static unsigned int get_ext_ids_info(struct mxl_ext_id ext_ids[MXL_SKB_EXTS_MAX])
+ {
+ 	unsigned int num;
+ 
+--- a/include/net/datapath_api.h
++++ b/include/net/datapath_api.h
+@@ -3403,7 +3403,7 @@ int dp_dev_update_xfrm(struct net_device
+ /* ptp */
+ struct ifreq;
+ int dp_get_ts_info(struct net_device *dev,
+-		   struct ethtool_ts_info *ts_info);
++		   struct kernel_ethtool_ts_info *ts_info);
+ int dp_ndo_do_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd);
+ 
+ #endif /*DATAPATH_API_H */
+--- a/include/net/datapath_api_fn.h
++++ b/include/net/datapath_api_fn.h
+@@ -178,7 +178,7 @@ extern void (*dp_xdo_dev_state_advance_e
+ extern int (*dp_dev_update_xfrm_fn)(struct net_device *dev);
+ /* ptp */
+ extern int dp_get_ts_info_fn(struct net_device *dev,
+-			  struct ethtool_ts_info *ts_info);
++			  struct kernel_ethtool_ts_info *ts_info);
+ extern int dp_ndo_do_ioctl_fn(struct net_device *dev, struct ifreq *ifr, int cmd);
+ extern int dp_get_netif_stats_fn(struct net_device *dev, dp_subif_t *subif_id,
+ 				 struct rtnl_link_stats64 *path_stats, uint32_t flags);
+--- a/include/net/datapath_inst.h
++++ b/include/net/datapath_inst.h
+@@ -181,8 +181,8 @@ struct inst_info {
+ 	int (*swdev_port_learning_limit_set)(int inst, int bport,
+ 					     int learning_limit,
+ 					     struct dp_dev *dp_dev);
+-	int (*dp_mac_set)(int bport, int fid, int inst, u8 *addr);
+-	int (*dp_mac_reset)(int bport, int fid, int inst, u8 *addr);
++	int (*dp_mac_set)(int bport, int fid, int inst, const u8 *addr);
++	int (*dp_mac_reset)(int bport, int fid, int inst, const u8 *addr);
+ 	int (*dp_cfg_vlan)(int inst, int vap, int ep); /* later can remove it */
+ 	int (*swdev_bridge_mcast_flood)(int inst, int br_id, bool activate);
+ 	int (*dp_tc_vlan_set)(struct core_ops *ops, struct dp_tc_vlan *vlan,
+--- a/include/net/mxl_cbm_api.h
++++ b/include/net/mxl_cbm_api.h
+@@ -1279,6 +1279,12 @@ u32 cbm_get_dptr_scpu_egp_count(u32 cbm_
+ u32 cbm_get_std_free_count(void);
+ void set_lookup_qid_via_index(struct cbm_lookup *info);
+ uint8_t get_lookup_qid_via_index(struct cbm_lookup *info);
++u8 get_lookup_qid_via_bits(u32 ep, u32 classid, u32 mpe1, u32 mpe2, u32 enc,
++			   u32 dec, u8 flow_id, u32 dic);
++s32 cbm_queue_delay_enable_set(s32 enable, s32 queue);
++s32 cbm_enable_backpressure(s32 port_id, bool flag);
++void *cqm_cpubuff_get_buffer_head(void *p, u8 pool);
++void cqm_cpubuff_return_dc(void *va, u8 pool, u8 policy);
+ void cqm_map_to_drop_q(struct cbm_lookup_entry *lu_info);
+ void cqm_restore_orig_q(const struct cbm_lookup_entry *lu);
+ int check_ptr_validation(void *buf);
+--- a/include/net/ppa/ppa_stack_al.h
++++ b/include/net/ppa/ppa_stack_al.h
+@@ -523,9 +523,9 @@ extern int unregister_iptable_notifier(s
+ #define ppa_unregister_netdevice_notifier unregister_netdevice_notifier
+ 
+ #define ppa_timer_setup timer_setup
+-#define ppa_from_timer from_timer
++#define ppa_from_timer timer_container_of
+ #define ppa_timer_pending timer_pending
+-#define ppa_timer_del del_timer_sync
++#define ppa_timer_del timer_delete_sync
+ /*
+  * ####################################
+  * Inline Functions
+--- a/include/net/switch_api/gsw_dev.h
++++ b/include/net/switch_api/gsw_dev.h
+@@ -55,7 +55,7 @@ struct gswss {
+ 	/* Number of switch Subdevices in this GSWIP SubSystem */
+ 	u32 gsw_subdevs_cnt;
+ 	/* Mac Platform device for each Mac Subdevice */
+-	struct platform_device *mac_dev[MAC_LAST];
++	struct platform_device *mac_dev[MAC_IDX_LAST];
+ 	/* Cell shadow */
+ 	struct gsw_cell *cells;
+ 	int cells_need_free;
+--- a/include/net/switch_api/mac_ops.h
++++ b/include/net/switch_api/mac_ops.h
+@@ -384,17 +384,17 @@ typedef enum  {
+ typedef enum {
+ 	PMAC_0 = 0,
+ 	PMAC_1,
+-	MAC_2,
+-	MAC_3,
+-	MAC_4,
+-	MAC_5,
+-	MAC_6,
+-	MAC_7,
+-	MAC_8,
+-	MAC_9,
+-	MAC_10,
++	MAC_IDX_2,
++	MAC_IDX_3,
++	MAC_IDX_4,
++	MAC_IDX_5,
++	MAC_IDX_6,
++	MAC_IDX_7,
++	MAC_IDX_8,
++	MAC_IDX_9,
++	MAC_IDX_10,
+ 	PMAC_2,
+-	MAC_LAST,
++	MAC_IDX_LAST,
+ } MAC_IDX;
+ 
+ struct mac_ops {
+@@ -415,7 +415,7 @@ struct mac_ops {
+ 	 * param[in/out]IN:	*mac_addr MAC source address to Set
+ 	 * return	OUT	-1:	Source Address Set Error
+ 	 */
+-	int (*set_macaddr)(void *ops, u8 *mac_addr);
++	int (*set_macaddr)(void *ops, const u8 *mac_addr);
+ 
+ 	/* This function Enables/Disables Rx CRC check.
+ 	 * param[in/out]IN:	ops	MAC ops Struct registered for MAC 0/1/2.
+@@ -821,7 +821,7 @@ struct mac_ops {
+ 	 * param[in/out]IN:	ops	MAC ops Struct registered for MAC 0/1/2.
+ 	 * return	OUT	-1: Initialize MAC Error
+ 	 */
+-	int (*mac_get_ts_info)(void *ops, struct ethtool_ts_info *ts_info);
++	int (*mac_get_ts_info)(void *ops, struct kernel_ethtool_ts_info *ts_info);
+ #endif
+ 
+ 	/* This sequence is to do soft restart of Xgmac
+--- a/net/mcast_helper/mcast_helper_reg.c
++++ b/net/mcast_helper/mcast_helper_reg.c
+@@ -119,7 +119,7 @@ mcast_helper_send_netlink_msg_user(struc
+ 	ifm->ifi_type = dev->type;
+ 	ifm->ifi_index = dev->ifindex;
+ 	if (type == RTM_NEWLINK)
+-		ifm->ifi_flags = dev_get_flags(dev) | IFF_UP;
++		ifm->ifi_flags = netif_get_flags(dev) | IFF_UP;
+ 	if (queryflag)
+ 		ifm->ifi_flags |= IFF_SLAVE;
+ 	ifm->ifi_change = 0;

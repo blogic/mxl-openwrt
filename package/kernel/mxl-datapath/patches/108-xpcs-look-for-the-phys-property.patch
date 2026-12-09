@@ -1,0 +1,25 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: datapath: xpcs: look for the phys property to require a PHY
+
+is_phy_required() tests for a property named phy, but the binding of
+the XPCS node names its PHY in phys. The test is never true, so an
+error of devm_phy_get() is dropped, a probe deferral included, and the
+driver sets up an XPCS whose SerDes was never initialized.
+
+Test for phys, so that the probe returns the error.
+
+Vendor issue K47.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/xpcs/xpcs.c
++++ b/drivers/net/datapath/xpcs/xpcs.c
+@@ -2865,7 +2865,7 @@ static bool is_clk_required(struct devic
+ 
+ static bool is_phy_required(struct device *dev)
+ {
+-	return of_find_property(dev->of_node, "phy", NULL) ? true : false;
++	return of_find_property(dev->of_node, "phys", NULL) ? true : false;
+ }
+ #else
+ static int xpcs_parse_dts(struct platform_device *pdev,

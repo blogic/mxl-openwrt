@@ -1,0 +1,788 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] mxl-datapath: build the drivers as modules
+
+The vendor kernel builds most of the datapath into the kernel image.
+In this package every driver is a loadable module, which needs the
+following changes.
+
+GSWIP: gsw_dev calls into the MAC driver and the MAC driver and the
+switch core call into gsw_dev, so the three objects of the vendor
+Makefiles cannot load as separate modules. Link them into mxl_gswip and
+register the four platform drivers from one init function in the order
+of the built-in initcalls: MACsec, MAC, switch core, device driver.
+
+CQM: the six CQM objects reference each other, so they cannot load as
+separate modules, and a module has one init function. Link them into
+mxl_cqm. cqm_platdev_init() creates the platform devices and then calls
+cqm_lgm_init(), which registers the platform driver. This is the order
+of the two device_initcall() entries of the built-in driver.
+
+The skb core no longer calls cqm_buff_free(), cqm_page_ref() and
+cqm_page_unref() by name. CQM registers them with
+skb_cbm_ops_register() before the platform driver, so that the skb core
+knows them before CQM hands out a buffer, and they become static. The
+module has no exit function and cannot be unloaded, because an skb with
+a CQM buffer can be freed at any later time.
+
+early_param() does not exist in a module. The four options keep their
+names and their handlers and become module parameters: cqm_dbg of
+mxl_cqm, dp_dbg of datapath_api_fn, qosFwLog and simics of pp_drv
+(vendor issue K41).
+
+mxl_skb_ext, lgm_fw_download and mcpy were built into the kernel and
+had no module information. Use module_init() in place of the
+arch_initcall() and device_initcall() entries, register the existing
+exit function of mxl_skb_ext with module_exit(), and add
+MODULE_DESCRIPTION() and MODULE_LICENSE(). lgm_fw_download and mcpy
+have no exit function, as before.
+
+PPv4 uses module_init(): the driver is always a module here, so the
+choice between device_initcall() and arch_initcall() has no effect.
+The classifier of PPv4 is the only user of lib/cuckoo_hash.c. The
+library was built into the kernel and has no module information of its
+own, so link it into pp_drv.
+
+dp_tx_hook.o and directpath_hook.o were built with obj-y. Build them
+with the datapath API (DPM_DATAPATH), which they belong to, so that
+they become modules with it. datapath_api_others and directpath_hook
+get MODULE_DESCRIPTION() and MODULE_LICENSE().
+
+The vendor kernel builds mcast_helper_reg.c into vmlinux. No built-in
+code calls its two exports: the callers are the multicast helper
+(mcast_helper.ko), the PPA (ppa_api.ko) and the WLAN driver, which are
+all modules. So the file is a module of this package, and the kernel
+needs only br_multicast_handle_new_sta(), which the bridge exports. Add
+the module license, which is GPL as the SPDX line of the file says, and
+a description. The module has no init and no exit function: its state
+is one list and one pointer, which need no setup.
+
+PPA hook layer: the vendor kernel builds ppa_hook.o, ppa_drv_wrapper.o
+and ppa_hal_wrapper.o into the kernel image. Build them as one module,
+mxl_ppa_hook, with the init and exit functions of ppa_drv_wrapper.c and
+MODULE_DESCRIPTION() and MODULE_LICENSE(). The kernel calls six of the
+hook pointers itself: ppa_hook_bridge_entry_hit_time_fn,
+ppa_ppp_get_chan_info_fn, ppa_check_pppoe_addr_valid_fn,
+ppa_hook_sw_fastpath_send_fn, ppa_sw_litepath_tcp_send_hook and
+ppa_sw_litepath_udp_send_hook. A module cannot own them, so the kernel
+defines and exports them in net/core/ppa_hooks.c. Remove their
+definitions and exports here. Both files include net/ppa_hooks.h, so
+that the compiler checks the declarations of ppa_hook.h against the
+kernel ones. All other hook pointers and functions stay in the module.
+The module needs ip_forward(), ip6_forward() and ip_mc_output()
+exported by the kernel.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/dma/lgm/mcpy.c
++++ b/drivers/dma/lgm/mcpy.c
+@@ -25,6 +25,7 @@
+ #include <linux/dma/intel_mcpy.h>
+ #include <linux/err.h>
+ #include <linux/interrupt.h>
++#include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+@@ -665,4 +666,7 @@ static int __init intel_mcpy_drv_registe
+ {
+ 	return platform_driver_register(&intel_mcpy_driver);
+ }
+-device_initcall(intel_mcpy_drv_register);
++module_init(intel_mcpy_drv_register);
++
++MODULE_DESCRIPTION("Intel LGM memory copy driver");
++MODULE_LICENSE("GPL");
+--- a/drivers/net/datapath/cqm/Makefile
++++ b/drivers/net/datapath/cqm/Makefile
+@@ -1,11 +1,11 @@
+ #
+ # Makefile for CBM driver.
+ #
+-ccflags-y += -I$(src)/lgm
++ccflags-y += -I$(src) -I$(src)/lgm -I$(srcroot)/include/net
+ 
+-obj-$(CONFIG_MXL_CBM) +=  cqm_dev.o cqm_common.o cbm_wrapper.o
+-ifneq ($(CONFIG_LGM_CQM),)
+-obj-$(CONFIG_MXL_CBM) += lgm/
+-endif
++obj-$(CONFIG_MXL_CBM) += mxl_cqm.o
++
++mxl_cqm-y := cqm_dev.o cqm_common.o cbm_wrapper.o
++mxl_cqm-$(CONFIG_LGM_CQM) += lgm/cqm.o lgm/cqm_config.o lgm/cqm_debugfs.o
+ 
+ obj-$(CONFIG_MXL_CBM_TEST) += test_cqm/
+--- a/drivers/net/datapath/cqm/cqm_dev.c
++++ b/drivers/net/datapath/cqm/cqm_dev.c
+@@ -586,9 +586,12 @@ static int cqm_platdev_parse_dts(void)
+ static __init int cqm_platdev_init(void)
+ {
+ 	cqm_platdev_parse_dts();
++	if (IS_ENABLED(CONFIG_LGM_CQM))
++		return cqm_lgm_init();
++
+ 	return 0;
+ }
+ 
+-device_initcall(cqm_platdev_init);
++module_init(cqm_platdev_init);
+ 
+ MODULE_LICENSE("GPL");
+--- a/drivers/net/datapath/cqm/cqm_dev.h
++++ b/drivers/net/datapath/cqm/cqm_dev.h
+@@ -106,4 +106,5 @@ struct cqm_data {
+ };
+ 
+ int nodefromdevice(const char *dev);
++int cqm_lgm_init(void);
+ #endif
+--- a/drivers/net/datapath/cqm/lgm/Makefile
++++ /dev/null
+@@ -1,9 +0,0 @@
+-#
+-# Makefile for CBM driver.
+-#
+-ccflags-y += -I$(src)/../
+-
+-obj-$(CONFIG_MXL_CBM) += cqm.o cqm_config.o cqm_debugfs.o
+-#CFLAGS_cqm.o := -DDEBUG
+-ccflags-y       += -I$(srctree)/include/net
+-
+--- a/drivers/net/datapath/cqm/lgm/cqm.c
++++ b/drivers/net/datapath/cqm/lgm/cqm.c
+@@ -11317,9 +11317,23 @@ static struct platform_driver cqm_lgm_dr
+ 	},
+ };
+ 
+-static int __init cqm_lgm_init(void)
++static const struct skb_cbm_ops cqm_skb_cbm_ops = {
++	.buff_free = cqm_buff_free,
++	.page_ref = cqm_page_ref,
++	.page_unref = cqm_page_unref,
++};
++
++int __init cqm_lgm_init(void)
+ {
+-	return platform_driver_register(&cqm_lgm_driver);
+-}
++	int ret;
+ 
+-device_initcall(cqm_lgm_init);
++	ret = skb_cbm_ops_register(&cqm_skb_cbm_ops);
++	if (ret)
++		return ret;
++
++	ret = platform_driver_register(&cqm_lgm_driver);
++	if (ret)
++		skb_cbm_ops_unregister(&cqm_skb_cbm_ops);
++
++	return ret;
++}
+--- a/drivers/net/datapath/cqm/lgm/cqm_debugfs.c
++++ b/drivers/net/datapath/cqm/lgm/cqm_debugfs.c
+@@ -2924,11 +2924,11 @@ int cqm_debugfs_init(struct cqm_ctrl *pc
+ }
+ EXPORT_SYMBOL(cqm_debugfs_init);
+ 
+-static int __init cqm_dbg_flag_set(char *str)
++static int cqm_dbg_flag_set(const char *str, const struct kernel_param *kp)
+ {
+ 	int flags = 0;
+ 
+-	if (get_option(&str, &flags)) {
++	if (!kstrtoint(str, 0, &flags)) {
+ 		pr_info("cqm_dbg_flag: 0x%x\n", flags);
+ 		cqm_dbg_flag = flags;
+ 	} else {
+@@ -2938,6 +2938,10 @@ static int __init cqm_dbg_flag_set(char
+ 	return 0;
+ }
+ 
+-early_param("cqm_dbg", cqm_dbg_flag_set);
++static const struct kernel_param_ops cqm_dbg_flag_ops = {
++	.set = cqm_dbg_flag_set,
++};
++
++module_param_cb(cqm_dbg, &cqm_dbg_flag_ops, NULL, 0);
+ 
+ /****************debugfs end ***************************/
+--- a/drivers/net/datapath/datapath_wa/Makefile
++++ b/drivers/net/datapath/datapath_wa/Makefile
+@@ -1,4 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
+-obj-y += dp_tx_hook.o
++obj-$(CONFIG_DPM_DATAPATH) += dp_tx_hook.o
+ obj-$(CONFIG_MXL_DPM_OMCI_PRIORITIZATION) += dp_cpu_ing_qos.o
+--- a/drivers/net/datapath/directpath/Makefile
++++ b/drivers/net/datapath/directpath/Makefile
+@@ -4,7 +4,7 @@
+ #
+ # Copyright (c) 2023 MaxLinear, Inc.
+ 
+-obj-y += directpath_hook.o
++obj-$(CONFIG_DPM_DATAPATH) += directpath_hook.o
+ 
+ obj-$(CONFIG_DP_DIRECTPATH) += directpath_dp.o
+ directpath_dp-objs := directpath_api.o directpath_debugfs.o
+--- a/drivers/net/datapath/directpath/directpath_hook.c
++++ b/drivers/net/datapath/directpath/directpath_hook.c
+@@ -16,6 +16,7 @@
+  * with this program; if not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <linux/module.h>
+ #include <net/directpath_api.h>
+ 
+ dpdp_register_dev_hook_t __rcu *dpdp_register_dev_hook __read_mostly;
+@@ -27,3 +28,6 @@ dpdp_fwd_offload_hook_t __rcu *dpdp_fwd_
+ EXPORT_SYMBOL_GPL(dpdp_fwd_offload_hook);
+ dpdp_qos_offload_hook_t __rcu *dpdp_qos_offload_hook __read_mostly;
+ EXPORT_SYMBOL_GPL(dpdp_qos_offload_hook);
++
++MODULE_DESCRIPTION("MaxLinear directpath hooks");
++MODULE_LICENSE("GPL");
+--- a/drivers/net/datapath/dpm/datapath_api_fn.c
++++ b/drivers/net/datapath/dpm/datapath_api_fn.c
+@@ -1309,7 +1309,7 @@ int dp_qos_get_q_global_parms(int inst,
+ EXPORT_SYMBOL(dp_qos_get_q_global_parms);
+ 
+ static char dp_dbg_cmdline[50];
+-static int __init dp_dbg_lvl_set(char *str)
++static int dp_dbg_lvl_set(const char *str, const struct kernel_param *kp)
+ {
+ 	if (strlen(str) + 1 >= sizeof(dp_dbg_cmdline))
+ 		pr_info("dp: had better increase dp_dbg_cmdline size to %ld\n",
+@@ -1317,8 +1317,13 @@ static int __init dp_dbg_lvl_set(char *s
+ 	strscpy(dp_dbg_cmdline, str, sizeof(dp_dbg_cmdline));
+ 	return 0;
+ }
+-/* uboot pass dp_dbg= to linux built-in kernel module */
+-early_param("dp_dbg", dp_dbg_lvl_set);
++
++static const struct kernel_param_ops dp_dbg_lvl_ops = {
++	.set = dp_dbg_lvl_set,
++};
++
++/* the module parameter dp_dbg= passes the debug level to the DPM */
++module_param_cb(dp_dbg, &dp_dbg_lvl_ops, NULL, 0);
+ 
+ char *dp_get_dbg_cmdline(void)
+ {
+--- a/drivers/net/datapath/dpm/datapath_api_others.c
++++ b/drivers/net/datapath/dpm/datapath_api_others.c
+@@ -5,6 +5,7 @@
+  ******************************************************************************/
+ 
+ /* This file should be moved into DPM feeds later, or rewrite the interface */
++#include <linux/module.h>
+ #include <linux/version.h>
+ 
+ #include <net/datapath_api.h>
+@@ -74,4 +75,5 @@ void dp_net_dev_get_ethtool_stats(struct
+ }
+ EXPORT_SYMBOL(dp_net_dev_get_ethtool_stats);
+ 
+-
++MODULE_DESCRIPTION("MaxLinear datapath API, ethtool statistics hooks");
++MODULE_LICENSE("GPL");
+--- a/drivers/net/datapath/gswip/Makefile
++++ b/drivers/net/datapath/gswip/Makefile
+@@ -1,3 +1,34 @@
+-obj-$(CONFIG_MXL_ETHSW_API) += mac/
+-obj-$(CONFIG_MXL_ETHSW_API) += switchcore/
+-obj-$(CONFIG_MXL_ETHSW_API) += gswip_dev/
++ccflags-y += -I$(src) -I$(src)/mac/include -I$(src)/switchcore/include
++ccflags-y += -Wimplicit-fallthrough
++
++obj-$(CONFIG_MXL_ETHSW_API) += mxl_gswip.o
++
++mxl_gswip-objs += mac/src/macsec_drv.o
++mxl_gswip-objs += mac/src/mac_drv.o
++mxl_gswip-objs += mac/src/xgmac_main.o
++mxl_gswip-objs += mac/src/xgmac_debug.o
++mxl_gswip-objs += mac/src/xgmac_mtl_api.o
++mxl_gswip-objs += mac/src/xgmac_ptp.o
++mxl_gswip-objs += mac/src/xgmac_mac_api.o
++mxl_gswip-objs += mac/src/mac_cli.o
++mxl_gswip-objs += mac/src/xgmac_mdio.o
++mxl_gswip-objs += mac/src/mac_cfg.o
++mxl_gswip-objs += mac/src/gswss_api.o
++mxl_gswip-objs += mac/src/gswss_mac_api.o
++mxl_gswip-objs += mac/src/lmac_api.o
++mxl_gswip-objs += mac/src/mac_tx_fifo.o
++
++mxl_gswip-objs += switchcore/src/gsw_ioctl_wrapper.o
++mxl_gswip-objs += switchcore/src/gsw_init.o
++mxl_gswip-objs += switchcore/src/gsw_flow_core.o
++mxl_gswip-objs += switchcore/src/gsw_ll_table.o
++mxl_gswip-objs += switchcore/src/gsw_flow_pce.o
++mxl_gswip-objs += switchcore/src/gsw_pae.o
++mxl_gswip-objs += switchcore/src/gsw_swmcast.o
++mxl_gswip-objs += switchcore/src/gsw_debug.o
++mxl_gswip-objs += switchcore/src/gsw_defconf.o
++mxl_gswip-objs += switchcore/src/gsw_irq.o
++mxl_gswip-objs += switchcore/src/gsw_tbl_rw.o
++mxl_gswip-objs += switchcore/src/gsw_mdio.o
++
++mxl_gswip-objs += gswip_dev/gsw_dev.o
+--- a/drivers/net/datapath/gswip/gswip_dev/Makefile
++++ /dev/null
+@@ -1,6 +0,0 @@
+-#
+-# Makefile for GSWIP Framework
+-#
+-
+-ccflags-y += -I$(src)/ -I$(src)/../switchcore/include/ -I$(src)/../mac/include
+-obj-$(CONFIG_MXL_ETHSW_API) += gsw_dev.o
+--- a/drivers/net/datapath/gswip/gswip_dev/gsw_dev.c
++++ b/drivers/net/datapath/gswip/gswip_dev/gsw_dev.c
+@@ -21,6 +21,7 @@
+ #include <gswss_api.h>
+ #include <gsw_flow_core.h>
+ #include <dt-bindings/net/mxl,lgm-cqm.h>
++#include "gswip_drv.h"
+ 
+ #define GRX500_MACH_NAME		"lantiq,xrx500"
+ #define PRX300_MACH_NAME		"intel,prx300"
+@@ -1163,7 +1164,25 @@ static struct platform_driver gsw_dev_dr
+ 	},
+ };
+ 
+-module_platform_driver(gsw_dev_driver);
++static struct platform_driver * const gswip_drivers[] = {
++	&eip160_macsec_driver,
++	&gsw_mac_driver,
++	&ltq_switch_api,
++	&gsw_dev_driver,
++};
++
++static int __init gswip_init(void)
++{
++	return platform_register_drivers(gswip_drivers,
++					 ARRAY_SIZE(gswip_drivers));
++}
++module_init(gswip_init);
++
++static void __exit gswip_exit(void)
++{
++	platform_unregister_drivers(gswip_drivers, ARRAY_SIZE(gswip_drivers));
++}
++module_exit(gswip_exit);
+ 
+ MODULE_AUTHOR("Intel");
+ MODULE_DESCRIPTION("Intel GSWIP Device driver for Adding devices");
+--- /dev/null
++++ b/drivers/net/datapath/gswip/gswip_drv.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _GSWIP_DRV_H
++#define _GSWIP_DRV_H
++
++#include <linux/platform_device.h>
++
++extern struct platform_driver eip160_macsec_driver;
++extern struct platform_driver gsw_mac_driver;
++extern struct platform_driver ltq_switch_api;
++
++#endif
+--- a/drivers/net/datapath/gswip/mac/Makefile
++++ /dev/null
+@@ -1,22 +0,0 @@
+-#
+-# Makefile for MAC
+-#
+-
+-ccflags-y += -I$(src)/include -Wimplicit-fallthrough
+-obj-$(CONFIG_MXL_ETHSW_API) += mac_driver.o
+-
+-mac_driver-objs += src/macsec_drv.o
+-mac_driver-objs += src/mac_drv.o
+-mac_driver-objs += src/xgmac_main.o
+-mac_driver-objs += src/xgmac_debug.o
+-mac_driver-objs += src/xgmac_mtl_api.o
+-mac_driver-objs += src/xgmac_ptp.o
+-mac_driver-objs += src/xgmac_mac_api.o
+-mac_driver-objs += src/mac_cli.o
+-mac_driver-objs += src/xgmac_mdio.o
+-mac_driver-objs += src/mac_cfg.o
+-mac_driver-objs += src/gswss_api.o
+-mac_driver-objs += src/gswss_mac_api.o
+-mac_driver-objs += src/lmac_api.o
+-mac_driver-objs += src/mac_tx_fifo.o
+-
+--- a/drivers/net/datapath/gswip/mac/src/mac_drv.c
++++ b/drivers/net/datapath/gswip/mac/src/mac_drv.c
+@@ -15,6 +15,7 @@
+ #include <xgmac.h>
+ #include <lmac_api.h>
+ #include <linux/clk.h>
++#include "gswip_drv.h"
+ 
+ static void __iomem *base[2];
+ 
+@@ -315,7 +316,7 @@ static const struct of_device_id gsw_mac
+ };
+ MODULE_DEVICE_TABLE(of, gsw_mac_match);
+ 
+-static struct platform_driver gsw_mac_driver = {
++struct platform_driver gsw_mac_driver = {
+ 	.probe = mac_probe,
+ 	.remove = mac_remove,
+ 	.driver = {
+@@ -325,8 +326,6 @@ static struct platform_driver gsw_mac_dr
+ 	},
+ };
+ 
+-module_platform_driver(gsw_mac_driver);
+-
+ MODULE_AUTHOR("Joby Thampan");
+ MODULE_DESCRIPTION("Intel GSW_MAC Device driver");
+ MODULE_LICENSE("GPL");
+--- a/drivers/net/datapath/gswip/mac/src/macsec_drv.c
++++ b/drivers/net/datapath/gswip/mac/src/macsec_drv.c
+@@ -11,6 +11,7 @@
+ #include <linux/of.h>
+ 
+ #include "mac_cfg.h"
++#include "gswip_drv.h"
+ 
+ #define MACSEC_DEV_NAME		"gsw_macsec"
+ 
+@@ -104,7 +105,7 @@ static const struct of_device_id eip160_
+ };
+ MODULE_DEVICE_TABLE(of, eip160_macsec_match);
+ 
+-static struct platform_driver eip160_macsec_driver = {
++struct platform_driver eip160_macsec_driver = {
+ 	.probe = eip160_macsec_probe,
+ 	.remove = eip160_macsec_release,
+ 	.driver = {
+@@ -113,8 +114,6 @@ static struct platform_driver eip160_mac
+ 	}
+ };
+ 
+-module_platform_driver(eip160_macsec_driver);
+-
+ MODULE_AUTHOR("Joby Thampan");
+ MODULE_DESCRIPTION("Intel GSW Macsec driver");
+ MODULE_LICENSE("GPL v2");
+--- a/drivers/net/datapath/gswip/switchcore/Makefile
++++ /dev/null
+@@ -1,21 +0,0 @@
+-#
+-# Makefile for the Switch API
+-#
+-
+-obj-$(CONFIG_MXL_ETHSW_API) += drv_switch_api.o
+-
+-ccflags-y += -I$(src)/include -I$(src)/../mac/include/ -I$(src)/../macsec/ -Wimplicit-fallthrough
+-
+-drv_switch_api-objs := src/gsw_ioctl_wrapper.o
+-drv_switch_api-objs += src/gsw_init.o
+-drv_switch_api-objs += src/gsw_flow_core.o
+-drv_switch_api-objs += src/gsw_ll_table.o
+-drv_switch_api-objs += src/gsw_flow_pce.o
+-drv_switch_api-objs += src/gsw_pae.o
+-drv_switch_api-objs += src/gsw_swmcast.o
+-drv_switch_api-objs += src/gsw_debug.o
+-drv_switch_api-objs += src/gsw_defconf.o
+-drv_switch_api-objs += src/gsw_irq.o
+-drv_switch_api-objs += src/gsw_tbl_rw.o
+-drv_switch_api-objs += src/gsw_mdio.o
+-
+--- a/drivers/net/datapath/gswip/switchcore/src/gsw_init.c
++++ b/drivers/net/datapath/gswip/switchcore/src/gsw_init.c
+@@ -69,6 +69,7 @@ void 		*addr_gsw;
+ #endif
+ 
+ #include <gsw_init.h>
++#include "gswip_drv.h"
+ 
+ #if defined(UART_INTERFACE) && UART_INTERFACE
+ static int uart_reg_rd(u32 regaddr, u32 *data);
+@@ -1343,7 +1344,7 @@ static const struct of_device_id ltq_swi
+ 
+ MODULE_DEVICE_TABLE(of, ltq_switch_api_match);
+ 
+-static struct platform_driver ltq_switch_api = {
++struct platform_driver ltq_switch_api = {
+ 	.probe = ltq_switch_api_probe,
+ 	.remove = ltq_switch_api_remove,
+ 	.driver = {
+@@ -1392,10 +1393,6 @@ static void __exit ltq_ethsw_api_exit_p7
+ module_init(ltq_ethsw_api_init_p7);
+ module_exit(ltq_ethsw_api_exit_p7);
+ 
+-#else
+-
+-module_platform_driver(ltq_switch_api);
+-
+ #endif /*CONFIG_X86_INTEL_CE2700*/
+ 
+ MODULE_AUTHOR("LANTIQ");
+--- a/drivers/net/ppa/Makefile
++++ b/drivers/net/ppa/Makefile
+@@ -1,2 +1,2 @@
+-obj-$(CONFIG_PPA) += ppa_hook.o 
+-obj-$(CONFIG_PPA) += ppa_drv_wrapper.o ppa_hal_wrapper.o
++obj-m += mxl_ppa_hook.o
++mxl_ppa_hook-y := ppa_hook.o ppa_drv_wrapper.o ppa_hal_wrapper.o
+--- a/drivers/net/ppa/ppa_drv_wrapper.c
++++ b/drivers/net/ppa/ppa_drv_wrapper.c
+@@ -38,6 +38,7 @@
+ #include <linux/atmdev.h>
+ #include <net/sock.h>
+ #include <linux/debugfs.h>
++#include <net/ppa_hooks.h>
+ 
+ /*
+  *	Chip Specific Head File
+@@ -78,9 +79,6 @@ int32_t (*ppa_sw_fastpath_send_hook)(PPA
+ EXPORT_SYMBOL(ppa_sw_fastpath_send_hook);
+ 
+ #if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
+-int32_t (*ppa_sw_litepath_tcp_send_hook)(PPA_SKBUF *skb) = NULL;
+-EXPORT_SYMBOL(ppa_sw_litepath_tcp_send_hook);
+-
+ int32_t (*ppa_tcp_litepath_enable_hook)(uint32_t f_enable, uint32_t flags) = NULL;
+ EXPORT_SYMBOL(ppa_tcp_litepath_enable_hook);
+ 
+@@ -89,9 +87,6 @@ EXPORT_SYMBOL(ppa_get_tcp_litepath_statu
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_PPA_UDP_LITEPATH)
+-int32_t (*ppa_sw_litepath_udp_send_hook)(PPA_SKBUF *skb) = NULL;
+-EXPORT_SYMBOL(ppa_sw_litepath_udp_send_hook);
+-
+ int32_t (*ppa_udp_litepath_enable_hook)(uint32_t f_enable, uint32_t flags) = NULL;
+ EXPORT_SYMBOL(ppa_udp_litepath_enable_hook);
+ 
+@@ -292,6 +287,8 @@ static void __exit ppa_drv_wrapper_exit(
+ 
+ module_init(ppa_drv_wrapper_init);
+ module_exit(ppa_drv_wrapper_exit);
++MODULE_DESCRIPTION("MaxLinear PPA hook layer");
++MODULE_LICENSE("GPL");
+ 
+ EXPORT_SYMBOL(ppa_drv_get_dslwan_qid_with_vcc_hook);
+ EXPORT_SYMBOL(ppa_drv_get_netif_qid_with_pkt_hook);
+--- a/drivers/net/ppa/ppa_hook.c
++++ b/drivers/net/ppa/ppa_hook.c
+@@ -37,6 +37,7 @@
+ #include <net/netdev_rx_queue.h>
+ #include <net/rps.h>
+ #include <net/netfilter/nf_conntrack_acct.h>
++#include <net/ppa_hooks.h>
+ #include <soc/mxl/mxl_skb_ext.h>
+ #include <uapi/linux/pkt_sched.h>
+ 
+@@ -105,17 +106,6 @@ int32_t (*ppa_hook_inactivity_status_fn)
+  **********************************************************************************************/
+ int32_t (*ppa_hook_set_inactivity_fn)(PPA_U_SESSION*, int32_t) = NULL;
+ 
+-/**********************************************************************************************
+- * PPA bridge hook function:ppa_hook_bridge_entry_hit_time_fn
+- * It it used to get last hit time
+- * input parameter uint8_t *: the mac address
+- * input parameter PPA_NETIF *: bridge interface
+- * input parameter uint32_t *: the last hit time
+- * return: PPA_HIT: sucessfully get the last hit time
+- * PPA_SESSION_NOT_ADDED: the mac address not in PPE FW yet
+- **********************************************************************************************/
+-int32_t (*ppa_hook_bridge_entry_hit_time_fn)(uint8_t *, PPA_NETIF *, uint32_t *) = NULL;
+-
+ #if defined(PPA_IF_MIB) && PPA_IF_MIB
+ /**********************************************************************************************
+  * PPA mibs hook function:ppa_hook_get_accel_stats_fn
+@@ -159,9 +149,6 @@ uint32_t (*ppa_is_ipv4_gretap_fn)(struct
+ uint32_t (*ppa_is_ipv6_gretap_fn)(struct net_device *dev) = NULL;
+ 
+ /*PPP related functions */
+-/* ppp_generic.c will register function for getting ppp info once the ppp.ko is insmoded */
+-int32_t (*ppa_ppp_get_chan_info_fn)(struct net_device *ppp_dev, struct ppp_channel **chan) = NULL;
+-int32_t (*ppa_check_pppoe_addr_valid_fn)(struct net_device *dev, struct pppoe_addr *pa) = NULL;
+ int32_t (*ppa_get_pppoa_info_fn)(struct net_device *dev, void *pvcc, uint32_t pppoa_id, void *value) = NULL;
+ int32_t (*ppa_get_pppol2tp_info_fn)(struct net_device *dev, void *po, uint32_t pppol2tp_id, void *value) = NULL;
+ int32_t (*ppa_if_is_ipoa_fn)(struct net_device *netdev, char *ifname) = NULL;
+@@ -236,15 +223,6 @@ int32_t (*ppa_vpn_tunn_del_hook)(uint16_
+ #endif /*IS_ENABLED(CONFIG_MXL_VPN)*/
+ 
+ #if IS_ENABLED(CONFIG_PPA_API_SW_FASTPATH)
+-/**************************************************************************************************
+- * PPA based software acceleration function hook
+- * gets called from netif_rx in dev.c
+- * bye pass the linux sw stack and routes the packet based on the ppa session entry
+- * input : sk_buff of incoming packet
+- * output: PPA_SUCCESS if the packet is accelerated
+- * 	 PPA_FAILURE if the packet is not accelerated
+- **************************************************************************************************/
+-int32_t (*ppa_hook_sw_fastpath_send_fn)(struct sk_buff *skb) = NULL;
+ int32_t (*ppa_hook_set_sw_fastpath_enable_fn)(uint32_t flags) = NULL;
+ int32_t (*ppa_hook_get_sw_fastpath_status_fn)(uint32_t flags) = NULL;
+ #endif
+@@ -268,8 +246,6 @@ EXPORT_SYMBOL(ppa_hook_session_prio_fn);
+ EXPORT_SYMBOL(ppa_hook_inactivity_status_fn);
+ EXPORT_SYMBOL(ppa_hook_set_inactivity_fn);
+ 
+-EXPORT_SYMBOL(ppa_hook_bridge_entry_hit_time_fn);
+-
+ #if defined(PPA_IF_MIB) && PPA_IF_MIB
+ EXPORT_SYMBOL(ppa_hook_get_netif_accel_stats_fn);
+ #endif
+@@ -280,8 +256,6 @@ EXPORT_SYMBOL(ppa_hook_disconn_if_fn);
+ #endif
+ 
+ EXPORT_SYMBOL(ppa_get_pppoa_info_fn);
+-EXPORT_SYMBOL(ppa_check_pppoe_addr_valid_fn);
+-EXPORT_SYMBOL(ppa_ppp_get_chan_info_fn);
+ EXPORT_SYMBOL(ppa_is_ipv4_gretap_fn);
+ EXPORT_SYMBOL(ppa_is_ipv6_gretap_fn);
+ EXPORT_SYMBOL(ppa_get_pppol2tp_info_fn);
+@@ -299,14 +273,12 @@ EXPORT_SYMBOL(ppa_vpn_tunn_del_hook);
+ #if IS_ENABLED(CONFIG_PPA_API_SW_FASTPATH)
+ EXPORT_SYMBOL(ppa_hook_set_sw_fastpath_enable_fn);
+ EXPORT_SYMBOL(ppa_hook_get_sw_fastpath_status_fn);
+-EXPORT_SYMBOL(ppa_hook_sw_fastpath_send_fn);
+ #endif
+ #if IS_ENABLED(CONFIG_L2NAT)
+ EXPORT_SYMBOL(ppa_check_if_netif_l2nat_fn);
+ #endif
+ 
+-/* Stack adaptation layer APIs that directly hooks
+-with un exported kernel APIs needs to be in builtin */
++/* Stack adaptation layer APIs that directly hook into kernel APIs */
+ int sysctl_ip_default_ttl __read_mostly = IPDEFTTL;
+ EXPORT_SYMBOL(sysctl_ip_default_ttl);
+ 
+--- a/drivers/net/ppv4/Makefile
++++ b/drivers/net/ppv4/Makefile
+@@ -90,6 +90,7 @@ $(TARGET)-y += pp-hal/receive-packet-buf
+ $(TARGET)-$(CONFIG_DEBUG_FS) += pp-hal/receive-packet-buffer/rpb_debugfs.o
+ # PP CLASSIFIER
+ $(TARGET)-y += pp-hal/classifier/classifier.o
++$(TARGET)-y += ../../../lib/cuckoo_hash.o
+ $(TARGET)-$(CONFIG_DEBUG_FS) += pp-hal/classifier/classifier_debugfs.o
+ # PP CHECKER
+ $(TARGET)-y += pp-hal/checker/checker.o
+--- a/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_fw.c
++++ b/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_fw.c
+@@ -1347,7 +1347,7 @@ s32 load_qos_firmware(struct pp_qos_dev
+ 	return err;
+ }
+ 
+-static int __init qos_fw_log_en(char *str)
++static int qos_fw_log_en(const char *str, const struct kernel_param *kp)
+ {
+ 	QOS_LOG_INFO("PPv4 QoS FW Logger is enabled\n");
+ 	qos_fw_log = true;
+@@ -1355,7 +1355,12 @@ static int __init qos_fw_log_en(char *st
+ 	return 0;
+ }
+ 
+-early_param("qosFwLog", qos_fw_log_en);
++static const struct kernel_param_ops qos_fw_log_ops = {
++	.flags = KERNEL_PARAM_OPS_FL_NOARG,
++	.set = qos_fw_log_en,
++};
++
++module_param_cb(qosFwLog, &qos_fw_log_ops, NULL, 0);
+ 
+ #ifndef CONFIG_SOC_LGM
+ static void init_wsp_helper_cfg(struct pp_qos_dev *qdev,
+--- a/drivers/net/ppv4/pp-dev/pp_dev.c
++++ b/drivers/net/ppv4/pp-dev/pp_dev.c
+@@ -786,9 +786,5 @@ MODULE_AUTHOR("Intel Corporation");
+ MODULE_DESCRIPTION(DRV_NAME);
+ MODULE_LICENSE("GPL");
+ MODULE_VERSION(DRV_VERSION);
+-#ifdef CONFIG_SOC_LGM
+-device_initcall(__pp_dev_init);
+-#else
+-arch_initcall(__pp_dev_init);
+-#endif
++module_init(__pp_dev_init);
+ module_exit(__pp_dev_exit);
+--- a/drivers/net/ppv4/pp-dev/pp_regs.c
++++ b/drivers/net/ppv4/pp-dev/pp_regs.c
+@@ -108,7 +108,7 @@ done:
+ static struct pp_io_region regions[PPV4_MAX_IO_REGIONS];
+ static u32                 regions_cnt;
+ 
+-static int __init simics_env(char *str)
++static int simics_env(const char *str, const struct kernel_param *kp)
+ {
+ 	pr_info("Simics Simulation Enabled\n");
+ 	simulation_dbg = true;
+@@ -116,7 +116,12 @@ static int __init simics_env(char *str)
+ 	return 0;
+ }
+ 
+-early_param("simics", simics_env);
++static const struct kernel_param_ops simics_env_ops = {
++	.flags = KERNEL_PARAM_OPS_FL_NOARG,
++	.set = simics_env,
++};
++
++module_param_cb(simics, &simics_env_ops, NULL, 0);
+ 
+ s32 pp_region_add(struct pp_io_region *region)
+ {
+--- a/drivers/soc/mxl/lgm_fw_download.c
++++ b/drivers/soc/mxl/lgm_fw_download.c
+@@ -22,6 +22,7 @@
+ #include <linux/genalloc.h>
+ #include <linux/init.h>
+ #include <linux/log2.h>
++#include <linux/module.h>
+ #include <linux/kernel.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -365,5 +366,7 @@ static int __init lgm_fw_dl_drv_register
+ {
+ 	return platform_driver_register(&lgm_fw_dl_driver);
+ }
++module_init(lgm_fw_dl_drv_register);
+ 
+-device_initcall(lgm_fw_dl_drv_register);
++MODULE_DESCRIPTION("MaxLinear LGM firmware download");
++MODULE_LICENSE("GPL");
+--- a/drivers/soc/mxl/mxl_skb_ext.c
++++ b/drivers/soc/mxl/mxl_skb_ext.c
+@@ -21,6 +21,7 @@
+ 
+ #include <linux/skbuff.h>
+ #include <linux/kernel.h>
++#include <linux/module.h>
+ #include <linux/types.h>
+ #include <linux/string.h>
+ #include <linux/bitops.h>
+@@ -297,7 +298,7 @@ static int __init mxl_skb_ext_init(void)
+ 
+ 	return 0;
+ }
+-arch_initcall(mxl_skb_ext_init);
++module_init(mxl_skb_ext_init);
+ 
+ static void __exit mxl_skb_ext_exit(void)
+ {
+@@ -307,7 +308,10 @@ static void __exit mxl_skb_ext_exit(void
+ 
+ 	mxl_skb_ext_dbg_clean();
+ }
+-__exitcall(mxl_skb_ext_exit);
++module_exit(mxl_skb_ext_exit);
++
++MODULE_DESCRIPTION("MaxLinear skb extension");
++MODULE_LICENSE("GPL");
+ 
+ #ifdef CONFIG_DEBUG_FS
+ #include <linux/debugfs.h>
+--- a/net/mcast_helper/mcast_helper_reg.c
++++ b/net/mcast_helper/mcast_helper_reg.c
+@@ -300,3 +300,6 @@ int mcast_helper_invoke_callback(unsigne
+ 	return ret;
+ }
+ EXPORT_SYMBOL(mcast_helper_invoke_callback);
++
++MODULE_DESCRIPTION("Multicast helper registration");
++MODULE_LICENSE("GPL");

@@ -1,0 +1,40 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] vpn: enable the clock of the EIP197
+
+The firmware of the ARC EM6 accesses the EIP197 when it starts. With the
+gate clock of the EIP197 off, the firmware reports VPN_FW_STARTS and
+then stops: the live counter stays at 0 and no message from the driver
+is acknowledged, so the TXIN counter of a DirectConnect device is never
+sent.
+
+On the MaxLinear system the crypto driver of the EIP197 holds the clock
+before this driver loads. Take an optional clock "eip197" in this driver
+as well, so that the firmware runs on a system without that crypto
+driver.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/vpn/vpn_dev.c
++++ b/drivers/net/datapath/vpn/vpn_dev.c
+@@ -2033,6 +2033,7 @@ static void vpn_cleanup(struct vpn_data
+ static int vpn_probe(struct platform_device *pdev)
+ {
+ 	struct vpn_data *priv;
++	struct clk *eip197_clk;
+ 	int ret;
+ 
+ 	vpn_subif = devm_kzalloc(&pdev->dev, sizeof(*vpn_subif), GFP_KERNEL);
+@@ -2087,6 +2088,13 @@ static int vpn_probe(struct platform_dev
+ 		goto exit;
+ 	}
+ 
++	eip197_clk = devm_clk_get_optional_enabled(&pdev->dev, "eip197");
++	if (IS_ERR(eip197_clk)) {
++		dev_err(&pdev->dev, "failed to enable the EIP197 clk\n");
++		ret = PTR_ERR(eip197_clk);
++		goto exit;
++	}
++
+ 	/* get chiptop regmap */
+ 	priv->syscfg = syscon_regmap_lookup_by_phandle(priv->dev->of_node,
+ 						       "mxl,syscon");

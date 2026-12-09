@@ -1,0 +1,36 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: vpn: fix the compiler warnings
+
+The 6.18 kernel builds with -Wmissing-prototypes and -Wenum-conversion,
+and the target has CONFIG_WERROR=y. No functional change intended.
+
+- struct tunnel_info keeps the IP mode in a field of the type enum
+  mxl_vpn_mode. The values are those of enum mxl_vpn_ip_mode. Give the
+  field that type.
+- vpn_xfrm_offload_ok() has no prototype and no user outside of its
+  file. Make it static.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/vpn/vpn.h
++++ b/drivers/net/datapath/vpn/vpn.h
+@@ -55,7 +55,7 @@ struct tunnel_info {
+ 	struct net_device *tx_if;
+ 	struct net_device *rx_if;
+ 	enum mxl_vpn_mode mode;
+-	enum mxl_vpn_mode ip_mode;
++	enum mxl_vpn_ip_mode ip_mode;
+ 	struct session_info {
+ 		u32 on;
+ 	} session[IPSEC_TUN_SESS_MAX];
+--- a/drivers/net/datapath/vpn/vpn_dev.c
++++ b/drivers/net/datapath/vpn/vpn_dev.c
+@@ -962,7 +962,7 @@ static void vpn_state_advance_esn(struct
+ 	/* do nothing */
+ }
+ 
+-bool vpn_xfrm_offload_ok(struct sk_buff *skb, struct xfrm_state *x)
++static bool vpn_xfrm_offload_ok(struct sk_buff *skb, struct xfrm_state *x)
+ {
+ 	struct mxl_vpn_ops *vpn = dp_get_vpn_ops(0);
+ 	struct vpn_data *priv;

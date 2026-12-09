@@ -1,0 +1,26 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: vpn: test the tunnel contexts in vpn_update_tunnel_act()
+
+vpn_update_tunnel_act() tests the address of the context array of a
+tunnel to see whether the tunnel exists. The address is never NULL, so
+the function wrote the action of a tunnel that has no state, and the
+compiler stops the build with -Werror=address.
+
+A tunnel exists while it has an inbound or an outbound context, as
+vpn_find_free_tunnel() defines it. Test the two entries. The function
+now returns -EINVAL for a tunnel without a state.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/vpn/vpn_dev.c
++++ b/drivers/net/datapath/vpn/vpn_dev.c
+@@ -352,7 +352,8 @@ static int vpn_update_tunnel_act(struct
+ 
+ 	spin_lock_bh(&priv->lock);
+ 
+-	if (!priv->tunnels[tunnel_id].ctx) {
++	if (!priv->tunnels[tunnel_id].ctx[VPN_DIRECTION_IN] &&
++	    !priv->tunnels[tunnel_id].ctx[VPN_DIRECTION_OUT]) {
+ 		dev_err(priv->dev, "Tunnel %d does not exist\n", tunnel_id);
+ 		spin_unlock_bh(&priv->lock);
+ 		return -EINVAL;

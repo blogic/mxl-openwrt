@@ -1,0 +1,3683 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] mxl-datapath: fix the compiler warnings
+
+The 6.18 kernel builds with -Wmissing-prototypes, and the target has
+CONFIG_WERROR=y. No functional change intended.
+
+- PPv4: make 326 file-local functions static, add or expose the
+  prototypes of the functions that other files or modules use or that
+  have no caller, and drop the const qualifier from six scalar-pointer
+  return types (-Wignored-qualifiers).
+- Multicast helper registration: mcast_helper_invoke_callback() is
+  exported, but only the multicast helper package has a declaration of
+  it, in its private header. Declare the function in
+  include/net/mcast_helper_api.h.
+- qos_tc:
+  - Include the header that declares the function in qos_tc_prio.c,
+    qos_tc_red.c, qos_tc_drr.c, qos_tc_mqprio.c, qos_tc_codel.c,
+    qos_tc_flower.c (qos_tc_main.h), qos_tc_debugfs.c and
+    switch/qos_tc_skbedit.c (their own headers),
+    switch/qos_tc_qmap_ops.c (qos_tc_qmap_ops.h) and
+    switch/qos_tc_ds_tc_remap.c (qos_tc_switch_stubs.h). qos_tc_main.h
+    now includes what it needs.
+  - Make the functions static that only their own file uses:
+    qos_tc_flower_offload(), the two block callbacks,
+    qos_tc_update_ds_qmap(), qos_tc_update_us_qmap(),
+    qos_tc_pce_find_similar(), qos_tc_codel_add(), the two skbedit
+    storage functions, qos_tc_skbedit_action_check(),
+    qos_tc_get_queue_prio(), qos_tc_gpid_group_rule_add() and
+    qos_tc_gpid_group_rule_delete().
+  - Remove the declarations of qos_tc_flower_offload() in qos_tc_main.h
+    and of qos_tc_skbedit_action_check() in qos_tc_skbedit.h. Both had
+    an older argument list than the function.
+  - Declare qos_tc_bp_ract_present() and qos_tc_find_pmapper_via_cvid()
+    in their headers. No code calls them; they stay as they are.
+- PPA hook layer: the users of the hook layer declare its functions in
+  their own source files, so the hook layer has no prototype for them.
+  Declare the exported functions of ppa_hook.c in ppa_stack_al.h, and
+  those of ppa_drv_wrapper.c and ppa_drv_set_wan_mc_rtp() in
+  ppa_drv_wrapper.h. ppa_hal_wrapper.c includes ppa_drv_wrapper.h,
+  which has the prototypes of its ppa_drv_*() functions. The
+  ppa_hsel_*() functions that are used in ppa_hal_wrapper.c only and
+  are not exported become static.
+- PPA stack adaptation layer: ppa_drv_stack_al of the ppa-drv package
+  exports functions that ppa_stack_al.h does not declare. The other PPA
+  modules declare them in their source files. Add the prototypes of
+  ppa_get_pkt_ip_ttl(), ppa_pppol2tp_get_dst_mac(), ppa_hrt_stop(),
+  ppa_hrt_restart(), ppa_bypass_lro(), ppa_nfct_counter(),
+  ppa_get_ipv6_tnl_iph() and ppa_is_mape_mesh_session().
+- TOE: pktprs.c defines lro_pktprs_init() and lro_pktprs_exit() without
+  a previous prototype. Include pktprs.h, which declares both functions.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/qos_tc/qos_tc_codel.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_codel.c
+@@ -6,6 +6,8 @@
+  *****************************************************************************/
+ #include <net/pkt_cls.h>
+ #include <net/datapath_api.h>
++#include <net/qos_tc.h>
++#include "qos_tc_main.h"
+ #include "qos_tc_trace.h"
+ 
+ #define CODEL_DFLT_TARGET_DELAY_MSEC	(5)
+@@ -65,7 +67,7 @@ static int qos_tc_codel_remove(struct ne
+ 	return 0;
+ }
+ 
+-int qos_tc_codel_add(struct qos_tc_qdisc *sch, struct qos_tc_q_data *qdata,
++static int qos_tc_codel_add(struct qos_tc_qdisc *sch, struct qos_tc_q_data *qdata,
+ 		struct tc_codel_qopt_offload *opt)
+ {
+ 	struct dp_queue_conf q_cfg = {0};
+--- a/drivers/net/datapath/qos_tc/qos_tc_cpu_qos.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_cpu_qos.c
+@@ -438,7 +438,7 @@ static int qos_tc_group_add_port(struct
+ 	return ret;
+ }
+ 
+-int qos_tc_get_queue_prio(struct net_device *dev, unsigned int qid)
++static int qos_tc_get_queue_prio(struct net_device *dev, unsigned int qid)
+ {
+ 	int i;
+ 	struct qos_tc_port *port;
+@@ -616,9 +616,9 @@ static bool qos_tc_remove_rule_ref(struc
+  * to the specified PP group with priority derived from queue ID.
+  * Uses reference counting to avoid duplicate rule addition to PP.
+  */
+-int qos_tc_gpid_group_rule_add(struct net_device *dev,
+-			       struct flower_cls_map *map,
+-			       int grp_id, struct grp_info *grp)
++static int qos_tc_gpid_group_rule_add(struct net_device *dev,
++				      struct flower_cls_map *map,
++				      int grp_id, struct grp_info *grp)
+ {
+ 	struct pp_whitelist_field fields[PP_FLD_COUNT];
+ 	int cnt, prio, ret, rule_ref_ret;
+@@ -755,9 +755,9 @@ int qos_tc_cpu_ingg_qos_add(struct net_d
+ 	return 0;
+ }
+ 
+-int qos_tc_gpid_group_rule_delete(struct net_device *dev,
+-				  struct flower_cls_map *map,
+-				  int grp_id, struct grp_info *grp)
++static int qos_tc_gpid_group_rule_delete(struct net_device *dev,
++					 struct flower_cls_map *map,
++					 int grp_id, struct grp_info *grp)
+ {
+ 	struct pp_whitelist_field fields[PP_FLD_COUNT];
+ 	int cnt, prio;
+--- a/drivers/net/datapath/qos_tc/qos_tc_debugfs.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_debugfs.c
+@@ -10,6 +10,7 @@
+ #include <linux/fs.h>
+ #include <uapi/linux/stat.h> /* S_IRUSR */
+ 
++#include "qos_tc_debugfs.h"
+ #include "qos_tc_flower.h"
+ #include "qos_tc_qos.h"
+ #include "qos_tc_switch_stubs.h"
+--- a/drivers/net/datapath/qos_tc/qos_tc_drr.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_drr.c
+@@ -10,6 +10,7 @@
+ #include <net/datapath_api_qos.h>
+ #include <net/qos_tc.h>
+ #include "qos_tc_flower.h"
++#include "qos_tc_main.h"
+ #include "qos_tc_qos.h"
+ #include "qos_tc_tbf.h"
+ #include "qos_tc_trace.h"
+--- a/drivers/net/datapath/qos_tc/qos_tc_flower.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_flower.c
+@@ -16,6 +16,7 @@
+ #include <net/flow_dissector.h>
+ #include <linux/version.h>
+ #include "qos_tc_flower.h"
++#include "qos_tc_main.h"
+ #include "qos_tc_qos.h"
+ #include "qos_tc_switch_stubs.h"
+ #include "qos_tc_trace.h"
+@@ -416,7 +417,7 @@ static int qos_tc_flower_destroy(struct
+ 	return qos_tc_flower_storage_del(dev, cookie, f, tc_params);
+ }
+ 
+-int qos_tc_flower_offload(struct net_device *dev, bool ingress, void *type_data,
++static int qos_tc_flower_offload(struct net_device *dev, bool ingress, void *type_data,
+ 		const struct qos_tc_params *tc_params)
+ {
+ 	int ret = 0;
+@@ -455,7 +456,7 @@ int qos_tc_flower_offload(struct net_dev
+ 	return ret;
+ }
+ 
+-int qos_tc_block_cb_ingress(enum tc_setup_type type,
++static int qos_tc_block_cb_ingress(enum tc_setup_type type,
+ 			    void *type_data,
+ 			    void *cb_priv)
+ {
+@@ -475,7 +476,7 @@ int qos_tc_block_cb_ingress(enum tc_setu
+ 	return ret;
+ }
+ 
+-int qos_tc_block_cb_egress(enum tc_setup_type type,
++static int qos_tc_block_cb_egress(enum tc_setup_type type,
+ 			   void *type_data,
+ 			   void *cb_priv)
+ {
+--- a/drivers/net/datapath/qos_tc/qos_tc_main.h
++++ b/drivers/net/datapath/qos_tc/qos_tc_main.h
+@@ -8,6 +8,9 @@
+ #ifndef _QOS_TC_MAIN_
+ #define _QOS_TC_MAIN_
+ 
++#include <linux/netdevice.h>
++#include <net/qos_tc.h>
++
+ int qos_tc_drr_offload(struct net_device *dev,
+ 		       void *type_data,
+ 		       const struct qos_tc_params *tc_params);
+@@ -21,9 +24,6 @@ int qos_tc_mqprio_offload(struct net_dev
+ 			  void *type_data,
+ 			  const struct qos_tc_params *tc_params);
+ 
+-int qos_tc_flower_offload(struct net_device *dev, void *type_data,
+-		const struct qos_tc_params *tc_params);
+-
+ int qos_tc_red_offload(struct net_device *dev,
+ 		       void *type_data);
+ 
+--- a/drivers/net/datapath/qos_tc/qos_tc_mqprio.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_mqprio.c
+@@ -16,6 +16,7 @@
+ #include <net/qos_tc.h>
+ #include <linux/version.h>
+ #include "qos_tc_flower.h"
++#include "qos_tc_main.h"
+ #include "qos_tc_qos.h"
+ 
+ /* create qdisc tree */
+--- a/drivers/net/datapath/qos_tc/qos_tc_prio.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_prio.c
+@@ -10,6 +10,7 @@
+ #include <net/datapath_api_qos.h>
+ #include <net/qos_tc.h>
+ #include "qos_tc_flower.h"
++#include "qos_tc_main.h"
+ #include "qos_tc_qos.h"
+ #include "qos_tc_tbf.h"
+ #include "qos_tc_trace.h"
+--- a/drivers/net/datapath/qos_tc/qos_tc_qos.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_qos.c
+@@ -2199,7 +2199,7 @@ cleanup:
+  *  direction if required.
+  */
+ 
+-int qos_tc_update_ds_qmap(struct net_device *dev,
++static int qos_tc_update_ds_qmap(struct net_device *dev,
+ 			  struct qos_tc_qdisc *sch,
+ 			  struct qos_tc_q_data *qid,
+ 			  struct qos_tc_qmap_tc *q_tc,
+@@ -2239,7 +2239,7 @@ int qos_tc_update_ds_qmap(struct net_dev
+ 	return 0;
+ }
+ 
+-int qos_tc_update_us_qmap(struct net_device *dev, struct qos_tc_qdisc *sch,
++static int qos_tc_update_us_qmap(struct net_device *dev, struct qos_tc_qdisc *sch,
+ 			  struct qos_tc_q_data *qid,
+ 			  struct qos_tc_qmap_tc *q_tc, bool en)
+ {
+--- a/drivers/net/datapath/qos_tc/qos_tc_red.c
++++ b/drivers/net/datapath/qos_tc/qos_tc_red.c
+@@ -11,6 +11,7 @@
+ #include <net/datapath_api_qos.h>
+ #include <linux/version.h>
+ #include "qos_tc_flower.h"
++#include "qos_tc_main.h"
+ #include "qos_tc_qos.h"
+ #include "qos_tc_trace.h"
+ 
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_ds_tc_remap.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_ds_tc_remap.c
+@@ -15,6 +15,7 @@
+ #include <net/datapath_api.h>
+ #include "../qos_tc_flower.h"
+ #include "../qos_tc_qos.h"
++#include "../qos_tc_switch_stubs.h"
+ 
+ 
+ 
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_ext_vlan.h
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_ext_vlan.h
+@@ -13,6 +13,7 @@
+ 
+ struct net_device;
+ struct seq_file;
++struct qos_tc_vlan_storage_node;
+ 
+ int qos_tc_ext_vlan_add(struct net_device *dev, struct flow_cls_offload *f,
+ 			bool ingress, struct net_device *bp_dev);
+@@ -24,4 +25,6 @@ struct list_head *qos_tc_get_ext_vlan_st
+ 
+ void qos_tc_ext_vlan_debugfs(struct seq_file *file, void *ctx);
+ 
++bool qos_tc_bp_ract_present(struct qos_tc_vlan_storage_node *node, void *rule);
++
+ #endif
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_pce.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_pce.c
+@@ -149,7 +149,7 @@ subblk_id_find(struct net_device *dev,
+  * for example is used, but if we want to send the traffic to two bridge ports
+  * we need one rule with two destinations.
+  */
+-struct pce_entry *
++static struct pce_entry *
+ qos_tc_pce_find_similar(const GSW_PCE_rule_t *pce_rule)
+ {
+ 	struct pce_node *p;
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_qmap_ops.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_qmap_ops.c
+@@ -9,6 +9,7 @@
+ #include <net/datapath_api.h>
+ #include <net/datapath_api_qos.h>
+ #include "../qos_tc_qos.h"
++#include "../qos_tc_qmap_ops.h"
+ #include <net/qos_tc.h>
+ 
+ /* These implementations require switch queue map hardware. When
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_skbedit.c
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_skbedit.c
+@@ -12,6 +12,7 @@
+ #include <net/datapath_api.h>
+ #include <net/flow_dissector.h>
+ #include "../qos_tc_flower.h"
++#include "qos_tc_skbedit.h"
+ #include "qos_tc_vlan_prepare.h"
+ #include "../qos_tc_trace.h"
+ 
+@@ -292,7 +293,7 @@ static void qos_tc_skbedit_rule_add(stru
+ 	skbedit->rule_cnt++;
+ }
+ 
+-int qos_tc_skbedit_storage_crt(struct net_device *dev, bool ingress,
++static int qos_tc_skbedit_storage_crt(struct net_device *dev, bool ingress,
+ 			       struct replic_key *cookie,
+ 			       struct flower_cls_skbedit **node)
+ {
+@@ -311,7 +312,7 @@ int qos_tc_skbedit_storage_crt(struct ne
+ 	return 0;
+ }
+ 
+-void qos_tc_skbedit_storage_del(struct net_device *dev,
++static void qos_tc_skbedit_storage_del(struct net_device *dev,
+ 				struct flower_cls_skbedit *node)
+ {
+ 	if (node->rule_cnt > 0)
+@@ -325,9 +326,9 @@ void qos_tc_skbedit_storage_del(struct n
+ 	kfree(node);
+ }
+ 
+-int qos_tc_skbedit_action_check(struct flow_cls_offload *f,
+-				int *tc, u8 *vlan_act,
+-				struct replic_key *cookie)
++static int qos_tc_skbedit_action_check(struct flow_cls_offload *f,
++				       int *tc, u8 *vlan_act,
++				       struct replic_key *cookie)
+ {
+ 	const struct flow_action_entry *a;
+ 	int i;
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_skbedit.h
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_skbedit.h
+@@ -30,16 +30,6 @@ int qos_tc_skbedit_unoffload(struct net_
+ /**
+  *  Check for skbedit actions
+  *
+- *  \param[in]	dev		Network device
+- *  \param[out]	tc		Pointer to traffic class
+- */
+-
+-int qos_tc_skbedit_action_check(struct flow_cls_offload *f,
+-				int *tc);
+-
+-/**
+- *  Check for skbedit actions
+- *
+  *  \param[in]	file		File
+  *  \param[in]	ctx		Context
+  */
+--- a/drivers/net/datapath/qos_tc/switch/qos_tc_vlan_filter.h
++++ b/drivers/net/datapath/qos_tc/switch/qos_tc_vlan_filter.h
+@@ -19,4 +19,6 @@ int qos_tc_vlan_filter_del(struct net_de
+ 
+ void qos_tc_vlan_filter_storage_debugfs(struct seq_file *file, void *ctx);
+ 
++struct net_device *qos_tc_find_pmapper_via_cvid(int cvid, bool ingress);
++
+ #endif
+--- a/drivers/net/datapath/toe/pktprs.c
++++ b/drivers/net/datapath/toe/pktprs.c
+@@ -29,6 +29,8 @@
+ #include <net/datapath_api_qos.h>
+ #include <net/toe_np_lro.h>
+ 
++#include "pktprs.h"
++
+ #ifdef CONFIG_NETFILTER
+ #define NF_OPS_CNT            2
+ 
+--- a/drivers/net/ppa/ppa_hal_wrapper.c
++++ b/drivers/net/ppa/ppa_hal_wrapper.c
+@@ -41,6 +41,7 @@
+  */
+ #include <net/ppa/ppa_api.h>
+ #include <net/ppa/ppa_hal_api.h>
++#include <net/ppa/ppa_drv_wrapper.h>
+ #include <net/ppa/ppa_hal_wrapper.h>
+ 
+ ppa_generic_hook_t		ppa_drv_hal_hook[MAX_HAL]  =  {NULL};
+@@ -198,7 +199,7 @@ uint32_t ppa_hsel_hal_exit(uint32_t flag
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_EXIT, (void *)NULL, flag);
+ }
+ 
+-uint32_t ppa_hsel_get_number_of_phys_port(PPA_COUNT_CFG *count, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_get_number_of_phys_port(PPA_COUNT_CFG *count, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -206,7 +207,7 @@ uint32_t ppa_hsel_get_number_of_phys_por
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_GET_PHYS_PORT_NUM, (void *)count, flag);
+ }
+ 
+-uint32_t ppa_hsel_get_phys_port_info(PPE_IFINFO *info, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_get_phys_port_info(PPE_IFINFO *info, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -214,7 +215,7 @@ uint32_t ppa_hsel_get_phys_port_info(PPE
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_GET_PHYS_PORT_INFO, (void *)info, flag);
+ }
+ 
+-uint32_t ppa_hsel_get_max_entries(PPA_MAX_ENTRY_INFO *entry, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_get_max_entries(PPA_MAX_ENTRY_INFO *entry, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -222,7 +223,7 @@ uint32_t ppa_hsel_get_max_entries(PPA_MA
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_GET_MAX_ENTRIES, (void *)entry, flag);
+ }
+ 
+-uint32_t ppa_hsel_set_route_cfg(PPA_ROUTING_CFG *cfg, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_set_route_cfg(PPA_ROUTING_CFG *cfg, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -231,7 +232,7 @@ uint32_t ppa_hsel_set_route_cfg(PPA_ROUT
+ }
+ 
+ 
+-uint32_t ppa_hsel_set_bridging_cfg(PPA_BRDG_CFG *cfg, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_set_bridging_cfg(PPA_BRDG_CFG *cfg, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -255,7 +256,7 @@ uint32_t ppa_hsel_set_acc_mode(PPA_ACC_E
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_SET_ACC_ENABLE, (void *)cfg, flag);
+ }
+ 
+-uint32_t ppa_hsel_is_ipv6_enabled(uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_is_ipv6_enabled(uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -352,7 +353,7 @@ uint32_t ppa_hsel_update_wan_mc_entry(PP
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_UPDATE_MC_ENTRY, (void *)entry, flag);
+ }
+ 
+-uint32_t ppa_hsel_add_bridging_entry(PPA_BR_MAC_INFO *entry, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_add_bridging_entry(PPA_BR_MAC_INFO *entry, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -360,7 +361,7 @@ uint32_t ppa_hsel_add_bridging_entry(PPA
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_ADD_BR_MAC_BRIDGING_ENTRY, (void *)entry, flag);
+ }
+ 
+-uint32_t ppa_hsel_del_bridging_entry(PPA_BR_MAC_INFO *entry, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_del_bridging_entry(PPA_BR_MAC_INFO *entry, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -368,7 +369,7 @@ uint32_t ppa_hsel_del_bridging_entry(PPA
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_DEL_BR_MAC_BRIDGING_ENTRY, (void *)entry, flag);
+ }
+ 
+-uint32_t ppa_hsel_test_and_clear_bridging_hit_stat(PPA_BR_MAC_INFO *entry, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_test_and_clear_bridging_hit_stat(PPA_BR_MAC_INFO *entry, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -445,7 +446,7 @@ uint32_t ppa_hsel_get_outer_vlan_entry(P
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_GET_OUT_VLAN_ENTRY, (void *)entry, flag);
+ }
+ 
+-uint32_t ppa_hsel_get_itf_mib(PPE_ITF_MIB_INFO *mib, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_get_itf_mib(PPE_ITF_MIB_INFO *mib, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+@@ -460,7 +461,7 @@ uint32_t ppa_hsel_get_generic_itf_mib( P
+ 	return ppa_drv_hal_hook[hal_id](PPA_GENERIC_HAL_GET_NEW_ITF_MIB,(void *)mib, flag );
+ }
+ 
+-uint32_t ppa_hsel_get_ports_mib(PPA_PORT_MIB *mib, uint32_t flag, uint32_t hal_id)
++static uint32_t ppa_hsel_get_ports_mib(PPA_PORT_MIB *mib, uint32_t flag, uint32_t hal_id)
+ {
+ 	if (!ppa_drv_hal_hook[hal_id])
+ 		return PPA_FAILURE;
+--- a/drivers/net/ppv4/pp-api/pp-buffer-mgr/pp_buffer_mgr_debugfs.c
++++ b/drivers/net/ppv4/pp-api/pp-buffer-mgr/pp_buffer_mgr_debugfs.c
+@@ -29,12 +29,12 @@
+ 
+ static struct dentry *dbgfs;
+ 
+-void __dbg_conf_set_help(struct seq_file *f)
++static void __dbg_conf_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "\"<max_policies> <max_pools>\"\n");
+ }
+ 
+-void __dbg_conf_set(char *cmd_buf, void *data)
++static void __dbg_conf_set(char *cmd_buf, void *data)
+ {
+ 	struct pp_bmgr_init_param cfg;
+ 
+@@ -51,13 +51,13 @@ void __dbg_conf_set(char *cmd_buf, void
+ 
+ PP_DEFINE_DEBUGFS(conf_set, __dbg_conf_set_help, __dbg_conf_set);
+ 
+-void __dbg_pool_add_help(struct seq_file *f)
++static void __dbg_pool_add_help(struct seq_file *f)
+ {
+ 	seq_puts(f,
+ 		 "<flags> <num_buffs> <buff_size> <base addr - 0 allocating memory>\n");
+ }
+ 
+-void __dbg_pool_add(char *cmd_buf, void *data)
++static void __dbg_pool_add(char *cmd_buf, void *data)
+ {
+ 	struct pp_bmgr_pool_params cfg;
+ 	u8     pool_id = PP_BM_INVALID_POOL_ID;
+@@ -83,12 +83,12 @@ void __dbg_pool_add(char *cmd_buf, void
+ 
+ PP_DEFINE_DEBUGFS(pool_add, __dbg_pool_add_help, __dbg_pool_add);
+ 
+-void __dbg_pool_rem_help(struct seq_file *f)
++static void __dbg_pool_rem_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<pool_id>\n");
+ }
+ 
+-void __dbg_pool_rem(char *cmd_buf, void *data)
++static void __dbg_pool_rem(char *cmd_buf, void *data)
+ {
+ 	int    str_ret;
+ 	u8     pool_id;
+@@ -116,12 +116,12 @@ void __dbg_pool_rem(char *cmd_buf, void
+ 
+ PP_DEFINE_DEBUGFS(pool_rem, __dbg_pool_rem_help, __dbg_pool_rem);
+ 
+-void pool_verify_help(struct seq_file *f)
++static void pool_verify_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<pool_id>\n");
+ }
+ 
+-void pool_verify(char *buf, void *data)
++static void pool_verify(char *buf, void *data)
+ {
+ 	int ret;
+ 	u32 id;
+@@ -139,13 +139,13 @@ void pool_verify(char *buf, void *data)
+ 
+ PP_DEFINE_DEBUGFS(pool_verify, pool_verify_help, pool_verify);
+ 
+-void __dbg_policy_add_help(struct seq_file *f)
++static void __dbg_policy_add_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<max_allowed> <min_guaranteed> <poolN id>"
+ 		    "<poolN max_allow> Nx4 <num_pools>\n");
+ }
+ 
+-void __dbg_policy_add(char *cmd_buf, void *data)
++static void __dbg_policy_add(char *cmd_buf, void *data)
+ {
+ 	struct pp_bmgr_policy_params cfg;
+ 	u16    policy_id = PP_BM_INVALID_POLICY_ID;
+@@ -175,12 +175,12 @@ void __dbg_policy_add(char *cmd_buf, voi
+ 
+ PP_DEFINE_DEBUGFS(policy_add, __dbg_policy_add_help, __dbg_policy_add);
+ 
+-void __dbg_policy_rem_help(struct seq_file *f)
++static void __dbg_policy_rem_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<policy_id>\n");
+ }
+ 
+-void __dbg_policy_rem(char *cmd_buf, void *data)
++static void __dbg_policy_rem(char *cmd_buf, void *data)
+ {
+ 	int str_ret;
+ 	u16 policy_id;
+@@ -201,7 +201,7 @@ void __dbg_policy_rem(char *cmd_buf, voi
+ 
+ PP_DEFINE_DEBUGFS(policy_rem, __dbg_policy_rem_help, __dbg_policy_rem);
+ 
+-void __dbg_policy_reset_help(struct seq_file *f)
++static void __dbg_policy_reset_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<policy_id>\n");
+ }
+@@ -211,7 +211,7 @@ static void policy_reset_cb(s32 ret)
+ 	pr_info("Policy reset return value: %d\n", ret);
+ }
+ 
+-void __dbg_policy_reset(char *cmd_buf, void *data)
++static void __dbg_policy_reset(char *cmd_buf, void *data)
+ {
+ 	int    str_ret;
+ 	u16    policy_id;
+@@ -232,7 +232,7 @@ void __dbg_policy_reset(char *cmd_buf, v
+ 
+ PP_DEFINE_DEBUGFS(policy_reset, __dbg_policy_reset_help, __dbg_policy_reset);
+ 
+-void __dbg_conf_get(struct seq_file *f)
++static void __dbg_conf_get(struct seq_file *f)
+ {
+ 	struct pp_bmgr_init_param cfg;
+ 
+@@ -382,7 +382,7 @@ static void __dump_db(struct seq_file *f
+ 	seq_puts(f, "=================================\n");
+ }
+ 
+-void __dbg_dump_hw_stats(struct seq_file *f)
++static void __dbg_dump_hw_stats(struct seq_file *f)
+ {
+ 	struct  bmgr_driver_db *db = f->private;
+ 	struct  bmgr_cfg_regs cfg_regs;
+@@ -519,7 +519,7 @@ void __dbg_dump_hw_stats(struct seq_file
+ 
+ PP_DEFINE_DEBUGFS(hw_stats, __dbg_dump_hw_stats, NULL);
+ 
+-void __dbg_dump_sw_stats(struct seq_file *f)
++static void __dbg_dump_sw_stats(struct seq_file *f)
+ {
+ 	__dump_db(f);
+ 	seq_printf(f, "\nbm successful pop  requests  : %-10u\n",
+@@ -534,14 +534,14 @@ void __dbg_dump_sw_stats(struct seq_file
+ 
+ PP_DEFINE_DEBUGFS(sw_stats, __dbg_dump_sw_stats, NULL);
+ 
+-void pop_help(struct seq_file *f)
++static void pop_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "\"<policy id> <buff count (0 for all)>\"\n");
+ }
+ 
+ #define BM_MAX_BUFFER_POPS 1000
+ 
+-void pop(char *cmd_buf, void *data)
++static void pop(char *cmd_buf, void *data)
+ {
+ 	u32 policy, pool, n, i;
+ 	u64 buff = 0;
+@@ -564,12 +564,12 @@ void pop(char *cmd_buf, void *data)
+ 
+ PP_DEFINE_DEBUGFS(pop, pop_help, pop);
+ 
+-void push_help(struct seq_file *f)
++static void push_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "\"<buff addr> <pool id> <policy id>\"\n");
+ }
+ 
+-void push(char *cmd_buf, void *data)
++static void push(char *cmd_buf, void *data)
+ {
+ 	u32 policy, pool;
+ 	u64 buff;
+--- a/drivers/net/ppv4/pp-api/pp-misc/pp_misc_debugfs.c
++++ b/drivers/net/ppv4/pp-api/pp-misc/pp_misc_debugfs.c
+@@ -55,13 +55,13 @@ struct misc_dbgfs_db *gdb;
+ 
+ static phys_addr_t ppv4_reg_base;
+ 
+-void regs_dump_rd(struct seq_file *f)
++static void regs_dump_rd(struct seq_file *f)
+ {
+ 	seq_puts(f,
+ 		 "<physical address> <num regs (optional)> <regs per line>\n");
+ }
+ 
+-void regs_dump_wr(char *cmd_buf, void *data)
++static void regs_dump_wr(char *cmd_buf, void *data)
+ {
+ 	unsigned long addr;
+ 	u32 num_regs = 1;
+@@ -115,12 +115,12 @@ void regs_dump_wr(char *cmd_buf, void *d
+ 	pr_info("%s\n\n", kbuf);
+ }
+ 
+-void reg_write_32_rd(struct seq_file *f)
++static void reg_write_32_rd(struct seq_file *f)
+ {
+ 	seq_puts(f, "<physical address> <value>\n");
+ }
+ 
+-void reg_write_32_wr(char *cmd_buf, void *data)
++static void reg_write_32_wr(char *cmd_buf, void *data)
+ {
+ 	unsigned long addr;
+ 	void *virt;
+@@ -152,7 +152,7 @@ void reg_write_32_wr(char *cmd_buf, void
+ PP_DEFINE_DEBUGFS(regs_rd, regs_dump_rd, regs_dump_wr);
+ PP_DEFINE_DEBUGFS(regs_wr, reg_write_32_rd, reg_write_32_wr);
+ 
+-void reg_dbg_rd(struct seq_file *f)
++static void reg_dbg_rd(struct seq_file *f)
+ {
+ 	unsigned long addr;
+ 	u32 num_regs = 1;
+@@ -200,7 +200,7 @@ void reg_dbg_rd(struct seq_file *f)
+ 	seq_printf(f, "%s\n\n", kbuf);
+ }
+ 
+-void regs_dbg_wr(char *cmd_buf, void *data)
++static void regs_dbg_wr(char *cmd_buf, void *data)
+ {
+ 	struct misc_dbgfs_db *db = data;
+ 	s32 ret;
+@@ -223,12 +223,12 @@ void regs_dbg_wr(char *cmd_buf, void *da
+ 
+ PP_DEFINE_DEBUGFS(regs_dbg_rd, reg_dbg_rd, regs_dbg_wr);
+ 
+-void buf_dump_rd(struct seq_file *f)
++static void buf_dump_rd(struct seq_file *f)
+ {
+ 	seq_puts(f, "<physical address> <len>\n");
+ }
+ 
+-void buf_dump_wr(char *cmd_buf, void *data)
++static void buf_dump_wr(char *cmd_buf, void *data)
+ {
+ 	unsigned long addr, len = 1024;
+ 	char *tok, *args;
+@@ -301,7 +301,7 @@ static void __brief_max_cnt_set(char *cm
+ /**
+  * @brief Reset all PP HW (HAL) statistics
+  */
+-void __pp_global_reset(char *cmd_buf, void *data)
++static void __pp_global_reset(char *cmd_buf, void *data)
+ {
+ 	if (strncmp(cmd_buf, "0", strlen("0")))
+ 		return;
+@@ -426,7 +426,7 @@ static void __pp_driver_stats_show(struc
+ 			  pp_driver_stats_get, pp_driver_stats_show, qdev);
+ }
+ 
+-void __pp_driver_stats_reset(char *cmd_buf, void *data)
++static void __pp_driver_stats_reset(char *cmd_buf, void *data)
+ {
+ 	if (strncmp(cmd_buf, "0", strlen("0")))
+ 		return;
+@@ -446,7 +446,7 @@ PP_DEFINE_DEBUGFS(resources, __pp_resour
+ /**
+  * @brief Debugfs version attribute show API, prints pp version
+  */
+-void __pp_ver_show(struct seq_file *f)
++static void __pp_ver_show(struct seq_file *f)
+ {
+ 	struct pp_version drv, fw, hw;
+ 	s32 ret = 0;
+@@ -492,7 +492,7 @@ PP_DEFINE_DBGFS_ATT(desc, NULL, __pp_des
+  *        physical address
+  * @return 0 on success
+  */
+-void __pp_rxdma_desc_show(struct seq_file *f)
++static void __pp_rxdma_desc_show(struct seq_file *f)
+ {
+ 	struct pp_desc desc;
+ 	struct pp_hw_desc hw_desc;
+@@ -504,7 +504,7 @@ void __pp_rxdma_desc_show(struct seq_fil
+ 
+ PP_DEFINE_DEBUGFS(rxdma_desc, __pp_rxdma_desc_show, NULL);
+ 
+-void __pp_clk_freq_status_show(struct seq_file *f)
++static void __pp_clk_freq_status_show(struct seq_file *f)
+ {
+ 	u32 dbg_ignore_updates;
+ 
+@@ -515,7 +515,7 @@ void __pp_clk_freq_status_show(struct se
+ 		seq_puts(f, "Listen to clk freq updates is enabled\n");
+ }
+ 
+-void __pp_clk_freq_status_set(char *cmd_buf, void *data)
++static void __pp_clk_freq_status_set(char *cmd_buf, void *data)
+ {
+ 	u32 dbg_ignore_updates;
+ 
+@@ -535,7 +535,7 @@ void __pp_clk_freq_status_set(char *cmd_
+ PP_DEFINE_DEBUGFS(ignore_clk_updates, __pp_clk_freq_status_show,
+ 		  __pp_clk_freq_status_set);
+ 
+-void __free_running_ctr_show(struct seq_file *f)
++static void __free_running_ctr_show(struct seq_file *f)
+ {
+ 	unsigned long addr;
+ 	void *virt;
+@@ -737,7 +737,7 @@ static void __dbg_nf_get(struct seq_file
+ 
+ PP_DEFINE_DEBUGFS(nf, __dbg_nf_get, __dbg_nf_set);
+ 
+-void pp_uc_rule_ip_mac_print(struct seq_file *f, struct ing_wl_rules *db)
++static void pp_uc_rule_ip_mac_print(struct seq_file *f, struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+ 	u8 rule_index;
+@@ -784,7 +784,7 @@ void pp_uc_rule_ip_mac_print(struct seq_
+ 	}
+ }
+ 
+-void pp_uc_rule_mac_print(struct seq_file *f, struct ing_wl_rules *db)
++static void pp_uc_rule_mac_print(struct seq_file *f, struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+ 	u8 rule_index;
+@@ -819,7 +819,7 @@ void pp_uc_rule_mac_print(struct seq_fil
+ 	}
+ }
+ 
+-void pp_uc_rule_eth_print(struct seq_file *f, struct ing_wl_rules *db)
++static void pp_uc_rule_eth_print(struct seq_file *f, struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+ 	u8 rule_index;
+@@ -849,7 +849,7 @@ void pp_uc_rule_eth_print(struct seq_fil
+ 	}
+ }
+ 
+-void pp_uc_rule_ip_proto_ports_print(struct seq_file *f, struct ing_wl_rules *db)
++static void pp_uc_rule_ip_proto_ports_print(struct seq_file *f, struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+ 	u8 rule_index;
+@@ -892,7 +892,7 @@ void pp_uc_rule_ip_proto_ports_print(str
+ 	}
+ }
+ 
+-void pp_uc_rule_icmp_print(struct seq_file *f, struct ing_wl_rules *db)
++static void pp_uc_rule_icmp_print(struct seq_file *f, struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+ 	u8 rule_index;
+@@ -924,7 +924,7 @@ void pp_uc_rule_icmp_print(struct seq_fi
+ 	}
+ }
+ 
+-void pp_uc_rule_ipv4_ports_print(struct seq_file *f, struct ing_wl_rules *db)
++static void pp_uc_rule_ipv4_ports_print(struct seq_file *f, struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+ 	u8 rule_index;
+@@ -967,7 +967,7 @@ void pp_uc_rule_ipv4_ports_print(struct
+ 	}
+ }
+ 
+-void pp_uc_rule_two_ipv4_ports_print(struct seq_file *f,
++static void pp_uc_rule_two_ipv4_ports_print(struct seq_file *f,
+ 				     struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+@@ -1008,7 +1008,7 @@ void pp_uc_rule_two_ipv4_ports_print(str
+ 	}
+ }
+ 
+-void pp_uc_rule_ipv6_ports_print(struct seq_file *f, struct ing_wl_rules *db)
++static void pp_uc_rule_ipv6_ports_print(struct seq_file *f, struct ing_wl_rules *db)
+ {
+ 	ulong rules_index_en;
+ 	u8 rule_index;
+@@ -1175,19 +1175,19 @@ free_db:
+ 
+ PP_DEFINE_DEBUGFS(whitelist_rules, _pp_uc_whitelist_rules_show, NULL);
+ 
+-void __pp_uc_whitelist_rules_reset(char *cmd_buf, void *data)
++static void __pp_uc_whitelist_rules_reset(char *cmd_buf, void *data)
+ {
+ 	uc_ing_whitelist_reset_all_rules();
+ }
+ PP_DEFINE_DEBUGFS(whitelist_rules_reset, NULL, __pp_uc_whitelist_rules_reset);
+ 
+-void __pp_uc_whitelist_rules_test(char *cmd_buf, void *data)
++static void __pp_uc_whitelist_rules_test(char *cmd_buf, void *data)
+ {
+ 	uc_ing_whitelist_rules_test();
+ }
+ PP_DEFINE_DEBUGFS(whitelist_rules_test, NULL, __pp_uc_whitelist_rules_test);
+ 
+-void pp_uc_hashbit_enable_show(struct seq_file *f)
++static void pp_uc_hashbit_enable_show(struct seq_file *f)
+ {
+ 	struct hash_bit_db *db;
+ 	ulong bmap[BITS_TO_LONGS(PP_DPL_HASH_BIT_MAX_ENTRIES)] = { 0 };
+@@ -1616,7 +1616,7 @@ static void sf_rem_help(void)
+ 	pr_info("   id       - Context ID (0-15)\n");
+ }
+ 
+-void sf_rem_write(char *args_str, void *data)
++static void sf_rem_write(char *args_str, void *data)
+ {
+ 	u8 sf_id;
+ 	bool help;
+@@ -1853,7 +1853,7 @@ static void sf_hist_show_help(void)
+ 	pr_info("   reset    - reset histogram after retrieving\n");
+ }
+ 
+-void sf_hist_show_write(char *args_str, void *data)
++static void sf_hist_show_write(char *args_str, void *data)
+ {
+ 	u8 sf_id;
+ 	bool help;
+--- a/drivers/net/ppv4/pp-api/pp-port-mgr/pp_port_mgr_debugfs.c
++++ b/drivers/net/ppv4/pp-api/pp-port-mgr/pp_port_mgr_debugfs.c
+@@ -53,7 +53,7 @@ static struct dentry *dps_dbgfs;
+ /**
+  * @brief Debugfs stats show API, prints module statistics
+  */
+-void __pmgr_stats_show(struct seq_file *f)
++static void __pmgr_stats_show(struct seq_file *f)
+ {
+ 	struct pmgr_stats stats;
+ 	u8 dflt_dp;
+@@ -122,7 +122,7 @@ PP_DEFINE_DEBUGFS(pmgr_stats, __pmgr_sta
+ /**
+  * @brief Debugfs stats show API, prints module statistics
+  */
+-void __pmgr_ports_stats_show(struct seq_file *f)
++static void __pmgr_ports_stats_show(struct seq_file *f)
+ {
+ 	pp_stats_show_seq(f, sizeof(struct pp_stats), PP_MAX_PORT,
+ 			  pmgr_ports_stats_get, pmgr_ports_stats_show, NULL);
+@@ -133,7 +133,7 @@ PP_DEFINE_DEBUGFS(ports_stats, __pmgr_po
+ /**
+  * @brief Debugfs stats show API, prints module statistics
+  */
+-void __pmgr_ports_pps_show(struct seq_file *f)
++static void __pmgr_ports_pps_show(struct seq_file *f)
+ {
+ 	pp_pps_show_seq(f, sizeof(struct pp_stats), PP_MAX_PORT,
+ 			pmgr_ports_stats_get, pmgr_ports_stats_diff,
+@@ -203,7 +203,7 @@ PP_DEFINE_DEBUGFS(port_add, __pmgr_dbg_p
+ /**
+  * @brief Debugfs stats show API, prints module statistics
+  */
+-void __pmgr_dp_stats_show(struct seq_file *f)
++static void __pmgr_dp_stats_show(struct seq_file *f)
+ {
+ 	struct pp_stats stats;
+ 	u32 dp_idx = (unsigned long)f->private;
+@@ -230,7 +230,7 @@ PP_DEFINE_DEBUGFS(dp_stats, __pmgr_dp_st
+ /**
+  * @brief Debugfs stats show API, prints module statistics
+  */
+-void __pmgr_dps_stats_show(struct seq_file *f)
++static void __pmgr_dps_stats_show(struct seq_file *f)
+ {
+ 	struct pp_stats stats;
+ 	u32 dp_idx;
+@@ -263,7 +263,7 @@ PP_DEFINE_DEBUGFS(dps_stats, __pmgr_dps_
+ /**
+  * @brief Debugfs port show API, prints port configuration
+  */
+-void __pmgr_dbg_port_cfg_show(struct seq_file *f)
++static void __pmgr_dbg_port_cfg_show(struct seq_file *f)
+ {
+ 	struct pmgr_db_port info;
+ 	u32 i, p = (unsigned long)f->private;
+@@ -438,7 +438,7 @@ static s32 port_done_props_cb(u32 val, v
+ 	return 0;
+ }
+ 
+-void ports_cfg_set(char *cmd_buf, void *data)
++static void ports_cfg_set(char *cmd_buf, void *data)
+ {
+ 	struct pp_port_cfg conf;
+ 	struct pp_dbg_props_cbs cbs = {port_first_prop_cb, port_done_props_cb};
+@@ -456,7 +456,7 @@ void ports_cfg_set(char *cmd_buf, void *
+ 	kfree(props);
+ }
+ 
+-void ports_cfg_help(struct seq_file *f)
++static void ports_cfg_help(struct seq_file *f)
+ {
+ 	struct pp_port_cfg conf;
+ 	const char *name = "set port cfg";
+@@ -480,7 +480,7 @@ PP_DEFINE_DEBUGFS(ports_cfg, ports_cfg_h
+ /**
+  * @brief Debugfs port stat show API, prints port stats
+  */
+-void __pmgr_dbg_port_stats_show(struct seq_file *f)
++static void __pmgr_dbg_port_stats_show(struct seq_file *f)
+ {
+ 	u32 p = (unsigned long)f->private;
+ 	s32 ret;
+@@ -523,7 +523,7 @@ PP_DEFINE_DEBUGFS(port_stats, __pmgr_dbg
+ /**
+  * @brief Debugfs port hostif show API, prints port hostif
+  */
+-void __pmgr_dbg_port_hostif_show(struct seq_file *f)
++static void __pmgr_dbg_port_hostif_show(struct seq_file *f)
+ {
+ 	struct pmgr_db_port info;
+ 	u32 p = (unsigned long)f->private;
+@@ -586,7 +586,7 @@ PP_DEFINE_DEBUGFS(port_hostif, __pmgr_db
+  * @param unused
+  * @return s32 0 on success, non-zero value otherwise
+  */
+-void __pmgr_dbg_dp_cfg_show(struct seq_file *f)
++static void __pmgr_dbg_dp_cfg_show(struct seq_file *f)
+ {
+ 	struct pmgr_db_hif dp;
+ 	u32 refc, i, dp_idx = (unsigned long)f->private;
+--- a/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_debugfs.c
++++ b/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_debugfs.c
+@@ -47,7 +47,7 @@ struct aqm_dbgfs_db {
+ 	u32 qdev_id;
+ };
+ 
+-void remove_node(char *cmd_buf, void *data)
++static void remove_node(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	char node_type[16];
+@@ -77,7 +77,7 @@ void remove_node(char *cmd_buf, void *da
+ 	}
+ }
+ 
+-void remove_node_help(struct seq_file *f)
++static void remove_node_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<port/sched/queue> <node id>\n");
+ 	seq_puts(f, "<cont_queue> <start id> <count>\n");
+@@ -85,7 +85,7 @@ void remove_node_help(struct seq_file *f
+ 
+ PP_DEFINE_DEBUGFS(remove, remove_node_help, remove_node);
+ 
+-void allocate_node(char *cmd_buf, void *data)
++static void allocate_node(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 phy = 0, id, count;
+@@ -147,7 +147,7 @@ void allocate_node(char *cmd_buf, void *
+ 	QOS_LOG_INFO("Allocated id %u\n", id);
+ }
+ 
+-void allocate_node_help(struct seq_file *f)
++static void allocate_node_help(struct seq_file *f)
+ {
+ 	seq_printf(f, "<port/sched/queue> <port phy (%#x for automatic phy)>\n",
+ 		   ALLOC_PORT_ID);
+@@ -157,7 +157,7 @@ void allocate_node_help(struct seq_file
+ 
+ PP_DEFINE_DEBUGFS(allocate, allocate_node_help, allocate_node);
+ 
+-void queue_flush(char *cmd_buf, void *data)
++static void queue_flush(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 id = 0;
+@@ -172,14 +172,14 @@ void queue_flush(char *cmd_buf, void *da
+ 	qos_queue_flush(qdev, id);
+ }
+ 
+-void queue_flush_help(struct seq_file *f)
++static void queue_flush_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<queue id>\n");
+ }
+ 
+ PP_DEFINE_DEBUGFS(flush, queue_flush_help, queue_flush);
+ 
+-void add_shared_bwl_group(char *cmd_buf, void *data)
++static void add_shared_bwl_group(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 max_burst;
+@@ -197,7 +197,7 @@ void add_shared_bwl_group(char *cmd_buf,
+ 	QOS_LOG_INFO("id %u, max_burst %u\n", id, max_burst);
+ }
+ 
+-void add_shared_bwl_group_help(struct seq_file *f)
++static void add_shared_bwl_group_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<max_burst>\n");
+ }
+@@ -205,7 +205,7 @@ void add_shared_bwl_group_help(struct se
+ PP_DEFINE_DEBUGFS(shared_grp_add, add_shared_bwl_group_help,
+ 		  add_shared_bwl_group);
+ 
+-void remove_shared_bwl_group(char *cmd_buf, void *data)
++static void remove_shared_bwl_group(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 id = 0;
+@@ -220,7 +220,7 @@ void remove_shared_bwl_group(char *cmd_b
+ 	qos_shared_limit_group_remove(qdev, id);
+ }
+ 
+-void remove_shared_bwl_group_help(struct seq_file *f)
++static void remove_shared_bwl_group_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<bwl group id to remove>\n");
+ }
+@@ -246,7 +246,7 @@ struct dbg_props_cbs {
+ 			     u32 val, void *user_data);
+ };
+ 
+-void qos_dbg_props(char *cmd_buf,
++static void qos_dbg_props(char *cmd_buf,
+ 		   struct pp_qos_dev *qdev,
+ 		   struct dbg_props_cbs *cbs,
+ 		   struct dbg_prop props[],
+@@ -351,7 +351,7 @@ out:
+ 	kfree(field);
+ }
+ 
+-void qos_dbg_props_help(struct seq_file *f, const char *name,
++static void qos_dbg_props_help(struct seq_file *f, const char *name,
+ 			const char *format, struct dbg_prop props[],
+ 			u16 num_props)
+ {
+@@ -509,7 +509,7 @@ static s32 port_done_props_cb(struct pp_
+ 	return 0;
+ }
+ 
+-void port(char *cmd_buf, void *data)
++static void port(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_port_conf conf;
+ 	struct dbg_props_cbs cbs = {port_first_prop_cb, port_done_props_cb};
+@@ -529,7 +529,7 @@ void port(char *cmd_buf, void *data)
+ 	kfree(props);
+ }
+ 
+-void port_help(struct seq_file *f)
++static void port_help(struct seq_file *f)
+ {
+ 	struct pp_qos_port_conf conf;
+ 	const char *name = "set port";
+@@ -623,7 +623,7 @@ static s32 sched_done_props_cb(struct pp
+ 	return 0;
+ }
+ 
+-void sched(char *cmd_buf, void *data)
++static void sched(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_sched_conf conf;
+ 	struct dbg_props_cbs cbs = {sched_first_prop_cb, sched_done_props_cb};
+@@ -644,7 +644,7 @@ void sched(char *cmd_buf, void *data)
+ 	kfree(props);
+ }
+ 
+-void sched_help(struct seq_file *f)
++static void sched_help(struct seq_file *f)
+ {
+ 	struct pp_qos_sched_conf conf;
+ 	const char *name = "set sched";
+@@ -779,7 +779,7 @@ static s32 queue_done_props_cb(struct pp
+ 	return 0;
+ }
+ 
+-void queue(char *cmd_buf, void *data)
++static void queue(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_queue_conf conf;
+ 	struct dbg_props_cbs cbs = {queue_first_prop_cb, queue_done_props_cb};
+@@ -800,7 +800,7 @@ void queue(char *cmd_buf, void *data)
+ 	kfree(props);
+ }
+ 
+-void queue_help(struct seq_file *f)
++static void queue_help(struct seq_file *f)
+ {
+ 	struct pp_qos_queue_conf conf;
+ 	const char *name = "set queue";
+@@ -864,7 +864,7 @@ static s32 syncq_done_props_cb(struct pp
+ 	return 0;
+ }
+ 
+-void syncq(char *cmd_buf, void *data)
++static void syncq(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_queue_conf conf;
+ 	struct dbg_props_cbs cbs = {syncq_first_prop_cb, syncq_done_props_cb};
+@@ -885,7 +885,7 @@ void syncq(char *cmd_buf, void *data)
+ 	kfree(props);
+ }
+ 
+-void syncq_help(struct seq_file *f)
++static void syncq_help(struct seq_file *f)
+ {
+ 	struct pp_qos_queue_conf conf;
+ 	const char *name = "add sync queue";
+@@ -971,7 +971,7 @@ DEFINE_SIMPLE_ATTRIBUTE(dbg_fw_logger_fo
+ /**
+  * @brief dump node information
+  */
+-void pp_qos_dbg_node_show(struct seq_file *s)
++static void pp_qos_dbg_node_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	const char *typename;
+@@ -1054,7 +1054,7 @@ PP_DEFINE_DEBUGFS(node_show, pp_qos_dbg_
+ /**
+  * @brief dump node statistics
+  */
+-void pp_qos_dbg_stat_show(struct seq_file *s)
++static void pp_qos_dbg_stat_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct pp_qos_queue_stat qstat;
+@@ -1151,7 +1151,7 @@ PP_DEFINE_DEBUGFS(stats, pp_qos_dbg_stat
+ /**
+  * @brief dump queue statistics
+  */
+-void pp_qos_dbg_queues_stats_show(struct seq_file *s)
++static void pp_qos_dbg_queues_stats_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1174,7 +1174,7 @@ void pp_qos_dbg_queues_stats_show(struct
+ /**
+  * @brief reset queues statistics
+  */
+-void pp_qos_dbg_queues_stats_reset(char *cmd_buf, void *data)
++static void pp_qos_dbg_queues_stats_reset(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 is_reset;
+@@ -1198,7 +1198,7 @@ PP_DEFINE_DEBUGFS(queues_stats, pp_qos_d
+ /**
+  * @brief dump queue drop statistics
+  */
+-void pp_qos_dbg_queues_drop_stats_show(struct seq_file *s)
++static void pp_qos_dbg_queues_drop_stats_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1222,7 +1222,7 @@ void pp_qos_dbg_queues_drop_stats_show(s
+ /**
+  * @brief reset queues drop statistics
+  */
+-void pp_qos_dbg_queues_drop_stats_clear(char *cmd_buf, void *data)
++static void pp_qos_dbg_queues_drop_stats_clear(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct pp_qos_queue_drop_stats stats;
+@@ -1260,7 +1260,7 @@ PP_DEFINE_DEBUGFS(drop_queues_stats, pp_
+ /**
+  * @brief set counter and queue help function
+  */
+-void pp_qos_dbg_queues_drop_stats_set_help(struct seq_file *f)
++static void pp_qos_dbg_queues_drop_stats_set_help(struct seq_file *f)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1279,7 +1279,7 @@ void pp_qos_dbg_queues_drop_stats_set_he
+ /**
+  * @brief set counter and queue for drop statistics
+  */
+-void pp_qos_dbg_queues_drop_stats_set(char *cmd_buf, void *data)
++static void pp_qos_dbg_queues_drop_stats_set(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 counter = 0;
+@@ -1332,7 +1332,7 @@ PP_DEFINE_DEBUGFS(drop_queues_stats_set,
+ /**
+  * @brief dump queue statistics in bytes
+  */
+-void pp_qos_dbg_queues_stats_bytes_show(struct seq_file *s)
++static void pp_qos_dbg_queues_stats_bytes_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1356,7 +1356,7 @@ void pp_qos_dbg_queues_stats_bytes_show(
+ /**
+  * @brief reset queues statistics
+  */
+-void pp_qos_dbg_queues_stats_bytes_reset(char *cmd_buf, void *data)
++static void pp_qos_dbg_queues_stats_bytes_reset(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 is_reset;
+@@ -1380,7 +1380,7 @@ PP_DEFINE_DEBUGFS(queues_stats_bytes, pp
+ /**
+  * @brief dump queues pps statistics
+  */
+-void pp_qos_dbg_queues_pps_show(struct seq_file *s)
++static void pp_qos_dbg_queues_pps_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1405,7 +1405,7 @@ PP_DEFINE_DEBUGFS(queues_pps, pp_qos_dbg
+ /**
+  * @brief dump queues drop pps statistics
+  */
+-void pp_qos_dbg_queues_drop_pps_show(struct seq_file *s)
++static void pp_qos_dbg_queues_drop_pps_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1431,7 +1431,7 @@ PP_DEFINE_DEBUGFS(drop_queues_pps, pp_qo
+ /**
+  * @brief dump queues pps statistics
+  */
+-void pp_qos_dbg_queues_bps_show(struct seq_file *s)
++static void pp_qos_dbg_queues_bps_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1457,7 +1457,7 @@ PP_DEFINE_DEBUGFS(queues_bps, pp_qos_dbg
+ /**
+  * @brief dump complete qos tree
+  */
+-void pp_qos_dbg_tree_show(struct seq_file *s)
++static void pp_qos_dbg_tree_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1481,7 +1481,7 @@ PP_DEFINE_DEBUGFS(tree, pp_qos_dbg_tree_
+ /**
+  * @brief dump complete qos tree
+  */
+-void pp_qos_dbg_full_tree_show(struct seq_file *s)
++static void pp_qos_dbg_full_tree_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1502,7 +1502,7 @@ void pp_qos_dbg_full_tree_show(struct se
+ 
+ PP_DEFINE_DEBUGFS(full_tree, pp_qos_dbg_full_tree_show, NULL);
+ 
+-void pp_qos_dbg_tree_remove(struct seq_file *s)
++static void pp_qos_dbg_tree_remove(struct seq_file *s)
+ {
+ 	u32 node_id, total_occupancy;
+ 	struct qos_node *node;
+@@ -1594,7 +1594,7 @@ PP_DEFINE_DEBUGFS(destroy_tree, pp_qos_d
+ /**
+  * @brief dump complete qos tree
+  */
+-void pp_qos_dbg_qm_stat_show(struct seq_file *s)
++static void pp_qos_dbg_qm_stat_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -1615,7 +1615,7 @@ void pp_qos_dbg_qm_stat_show(struct seq_
+ /**
+  * @brief reset queues statistics
+  */
+-void pp_qos_dbg_qm_stat_reset(char *cmd_buf, void *data)
++static void pp_qos_dbg_qm_stat_reset(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 is_reset;
+@@ -1638,7 +1638,7 @@ PP_DEFINE_DEBUGFS(qm_stats, pp_qos_dbg_q
+ /**
+  * @brief dump general qos info
+  */
+-void pp_qos_dbg_gen_show(struct seq_file *s)
++static void pp_qos_dbg_gen_show(struct seq_file *s)
+ {
+ 	struct qos_drv_stats stats;
+ 	struct pp_qos_dev *qdev;
+@@ -1694,7 +1694,7 @@ PP_DEFINE_DEBUGFS(gen_show, pp_qos_dbg_g
+ /**
+  * @brief send custom command to FW
+  */
+-void dbg_cmd_write(char *cmd_buf, void *data)
++static void dbg_cmd_write(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	unsigned long dst;
+@@ -1809,7 +1809,7 @@ PP_DEFINE_DEBUGFS(cmd, NULL, dbg_cmd_wri
+ /**
+  * @brief advanced debug features
+  */
+-void ctrl_set(char *cmd_buf, void *data)
++static void ctrl_set(char *cmd_buf, void *data)
+ {
+ 	s32    ret;
+ 	u32    choise;
+@@ -1899,7 +1899,7 @@ ctrl_set_done:
+ 	return;
+ }
+ 
+-void ctrl_set_help(struct seq_file *f)
++static void ctrl_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "1: Load Firmware\n");
+ 	seq_puts(f, "2: Set FW Logger (Info)\n");
+@@ -1915,7 +1915,7 @@ PP_DEFINE_DEBUGFS(ctrl, ctrl_set_help, c
+ /**
+  * @brief read hw table entry (will be dumped to logger)
+  */
+-void read_table_entry(char *cmd_buf, void *data)
++static void read_table_entry(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 physical_id;
+@@ -1947,7 +1947,7 @@ read_table_entry_done:
+ 	return;
+ }
+ 
+-void read_table_entry_help(struct seq_file *f)
++static void read_table_entry_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<physical node/rlm> <table id>\n");
+ 	seq_puts(f, "<table-id NODE(0)/BR(1)/BWL(2)/RLM(5)SBWL(6)/>\n");
+@@ -1958,7 +1958,7 @@ PP_DEFINE_DEBUGFS(table_entry, read_tabl
+ /**
+  * @brief push descriptor to qos queue
+  */
+-void queue_push(char *cmd_buf, void *data)
++static void queue_push(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	unsigned long addr;
+@@ -1990,7 +1990,7 @@ queue_push_done:
+ 	return;
+ }
+ 
+-void queue_push_help(struct seq_file *f)
++static void queue_push_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<q logic id> <size> <pool> <policy>"
+ 		    " <color> <tx port> <data off> <addr>\n");
+@@ -2001,7 +2001,7 @@ PP_DEFINE_DEBUGFS(queue_push, queue_push
+ /**
+  * @brief pop descriptor from qos queue
+  */
+-void queue_pop(char *cmd_buf, void *data)
++static void queue_pop(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ #ifdef CONFIG_SOC_LGM
+@@ -2035,7 +2035,7 @@ void queue_pop(char *cmd_buf, void *data
+ #endif
+ }
+ 
+-void queue_pop_help(struct seq_file *f)
++static void queue_pop_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<queue logical id>\n");
+ }
+@@ -2045,7 +2045,7 @@ PP_DEFINE_DEBUGFS(queue_pop, queue_pop_h
+ /**
+  * @brief mcmda copy
+  */
+-void mcdma_copy(char *cmd_buf, void *data)
++static void mcdma_copy(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 src, dst, size;
+@@ -2073,7 +2073,7 @@ mcdma_copy_done:
+ 	return;
+ }
+ 
+-void mcdma_copy_help(struct seq_file *f)
++static void mcdma_copy_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<src address> <dst address> <size>"
+ 		    "(addresses should be ddr contiguous)\n");
+@@ -2114,7 +2114,7 @@ static s32 parse_ewsp_cfg(char *buf, str
+ /**
+  * @brief wsp helper, set enhanced WSP parameters
+  */
+-void ewsp_helper(char *cmd_buf, void *data)
++static void ewsp_helper(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct wsp_helper_cfg cfg = { 0 };
+@@ -2136,7 +2136,7 @@ void ewsp_helper(char *cmd_buf, void *da
+ 		QOS_LOG_ERR("transmit_cmds failed (%d)\n", ret);
+ }
+ 
+-void ewsp_helper_help(struct seq_file *f)
++static void ewsp_helper_help(struct seq_file *f)
+ {
+ #ifndef CONFIG_SOC_LGM
+ 	seq_puts(f, "<enable> <microseconds timeout> <byte threshold>\n");
+@@ -2215,7 +2215,7 @@ PP_DEFINE_DEBUGFS(ewsp_helper_stats, ews
+ /**
+  * @brief wsp helper stats, dump Enhanced WSP statistics
+  */
+-void ewsp_helper_stats(struct seq_file *f)
++static void ewsp_helper_stats(struct seq_file *f)
+ {
+ 	struct pp_qos_dev *qdev;
+ 
+@@ -2289,7 +2289,7 @@ PP_DEFINE_DBGFS_ATT_FMT(mod_reg_log_en,
+ /**
+  * @brief configure CoDel
+  */
+-void codel_cfg(char *cmd_buf, void *data)
++static void codel_cfg(char *cmd_buf, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct pp_qos_codel_cfg cfg;
+@@ -2361,7 +2361,7 @@ PP_DEFINE_DEBUGFS(codel_cfg, codel_cfg_s
+ /**
+  * @brief configure CoDel
+  */
+-void codel_stats(char *cmd_buf, void *data)
++static void codel_stats(char *cmd_buf, void *data)
+ {
+ 	const struct qos_node *node;
+ 	struct pp_qos_dev *qdev;
+@@ -2421,7 +2421,7 @@ done:
+ 	return;
+ }
+ 
+-void codel_stats_help(struct seq_file *f)
++static void codel_stats_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<queue node id> <1=reset stats>\n");
+ }
+@@ -2444,7 +2444,7 @@ static int __gnode_get(void *data, u64 *
+ 
+ PP_DEFINE_DBGFS_ATT(gnode, __gnode_get, __gnode_set);
+ 
+-void pp_qos_dbg_quanta_get(struct seq_file *s)
++static void pp_qos_dbg_quanta_get(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	u32 quanta;
+@@ -2466,7 +2466,7 @@ void pp_qos_dbg_quanta_get(struct seq_fi
+ 
+ PP_DEFINE_DEBUGFS(quanta, pp_qos_dbg_quanta_get, NULL);
+ 
+-void pp_qos_dbg_system_stats_show(struct seq_file *s)
++static void pp_qos_dbg_system_stats_show(struct seq_file *s)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct system_stats_s sys_stats = {0};
+@@ -2552,7 +2552,7 @@ PP_DEFINE_DEBUGFS(system_stats, pp_qos_d
+ /**
+  * @brief Dump qos stats
+  */
+-void qos_global_stats_show(struct seq_file *f)
++static void qos_global_stats_show(struct seq_file *f)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct pp_qos_stats stats;
+@@ -2603,7 +2603,7 @@ PP_DEFINE_DEBUGFS(qos_global, qos_global
+ 
+ extern void create_get_version_cmd(const struct pp_qos_dev *qdev,
+ 					struct fw_cmd_get_version *ver);
+-void qos_version(struct seq_file *f)
++static void qos_version(struct seq_file *f)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct fw_cmd_get_version ver = {0};
+@@ -2625,7 +2625,7 @@ void qos_version(struct seq_file *f)
+ 
+ PP_DEFINE_DEBUGFS(qos_ver, qos_version, NULL);
+ 
+-void aqm_cfg_show(struct seq_file *f)
++static void aqm_cfg_show(struct seq_file *f)
+ {
+ 	wred_aqm_db_t *aqm_db;
+ 	struct pp_qos_dev *qdev;
+@@ -2683,7 +2683,7 @@ void aqm_cfg_show(struct seq_file *f)
+ 
+ PP_DEFINE_DEBUGFS(aqm_cfg, aqm_cfg_show, NULL);
+ 
+-void aqm_enable_show(struct seq_file *f)
++static void aqm_enable_show(struct seq_file *f)
+ {
+ 	wred_aqm_db_t *aqm_db;
+ 	struct pp_qos_dev *qdev;
+@@ -2715,7 +2715,7 @@ void aqm_enable_show(struct seq_file *f)
+ 
+ PP_DEFINE_DEBUGFS(aqm_enable, aqm_enable_show, NULL);
+ 
+-void aqm_dbg_show(struct seq_file *f)
++static void aqm_dbg_show(struct seq_file *f)
+ {
+ 	wred_aqm_db_t *aqm_db;
+ 	struct pp_qos_dev *qdev;
+@@ -2769,7 +2769,7 @@ void aqm_dbg_show(struct seq_file *f)
+ 
+ PP_DEFINE_DEBUGFS(aqm_dbg, aqm_dbg_show, NULL);
+ 
+-void sfid_set(char *cmd_buf, void *data)
++static void sfid_set(char *cmd_buf, void *data)
+ {
+ 	struct aqm_dbgfs_db *db = data;
+ 
+@@ -2791,7 +2791,7 @@ void sfid_set(char *cmd_buf, void *data)
+ 	pr_err("context num : %u\n", db->dbg_aqm_context_id);
+ }
+ 
+-void sfid_show(struct seq_file *f)
++static void sfid_show(struct seq_file *f)
+ {
+ 	struct aqm_dbgfs_db *db = f->private;
+ 
+@@ -2803,7 +2803,7 @@ void sfid_show(struct seq_file *f)
+ 
+ PP_DEFINE_DEBUGFS(aqm_sfid, sfid_show, sfid_set);
+ 
+-s32 pp_qos_aqm_sf_stats_get(void *_stats, u32 num_stats, void *data)
++static s32 pp_qos_aqm_sf_stats_get(void *_stats, u32 num_stats, void *data)
+ {
+ 	struct pp_qos_dev *qdev;
+ 	struct pp_qos_aqm_sf_stats *stats;
+@@ -2838,7 +2838,7 @@ s32 pp_qos_aqm_sf_stats_get(void *_stats
+ 	return ret;
+ }
+ 
+-s32 pp_qos_aqm_sf_stats_diff(void *pre, u32 num_pre, void *post,
++static s32 pp_qos_aqm_sf_stats_diff(void *pre, u32 num_pre, void *post,
+ 				 u32 num_post, void *delta, u32 num_delta,
+ 				 void *data)
+ {
+@@ -2858,7 +2858,7 @@ s32 pp_qos_aqm_sf_stats_diff(void *pre,
+ 	return 0;
+ }
+ 
+-s32 pp_qos_aqm_sf_stats_show(char *buf, size_t sz, size_t *n, void *s,
++static s32 pp_qos_aqm_sf_stats_show(char *buf, size_t sz, size_t *n, void *s,
+ 				 u32 num, void *data)
+ {
+ 	struct pp_qos_aqm_sf_stats *stats, *it;
+@@ -2905,7 +2905,7 @@ s32 pp_qos_aqm_sf_stats_show(char *buf,
+ 	return 0;
+ }
+ 
+-void pp_qos_dbg_aqm_sf_stats_show(struct seq_file *f)
++static void pp_qos_dbg_aqm_sf_stats_show(struct seq_file *f)
+ {
+ 	pp_stats_show_seq(f, sizeof(struct pp_qos_aqm_sf_stats),
+ 			  PP_QOS_MAX_SERVICE_FLOWS,
+@@ -2915,7 +2915,7 @@ void pp_qos_dbg_aqm_sf_stats_show(struct
+ 
+ PP_DEFINE_DEBUGFS(aqm_sf_stats, pp_qos_dbg_aqm_sf_stats_show, NULL);
+ 
+-void pp_qos_dbg_aqm_sf_pps_show(struct seq_file *f)
++static void pp_qos_dbg_aqm_sf_pps_show(struct seq_file *f)
+ {
+ 	pp_pps_show_seq(f, sizeof(struct pp_qos_aqm_sf_stats),
+ 			PP_QOS_MAX_SERVICE_FLOWS,
+--- a/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_fw.c
++++ b/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_fw.c
+@@ -1724,7 +1724,7 @@ void create_remove_node_cmd(struct pp_qo
+ 	cmd_queue_put(qdev->drvcmds.cmdq, cmd, cmd_size);
+ }
+ 
+-u32 tscd_get_normalized_bw_limit(struct pp_qos_dev *qdev, u32 bw_limit)
++static u32 tscd_get_normalized_bw_limit(struct pp_qos_dev *qdev, u32 bw_limit)
+ {
+ 	u32 credit_inc;
+ 	u32 num_updates_per_sec;
+--- a/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_fw.h
++++ b/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_fw.h
+@@ -147,6 +147,8 @@ void create_mod_log_bmap_get_cmd(struct
+ void create_aqm_q_to_ctx_cmd(struct pp_qos_dev *qdev, u32 act, u32 queue, u32 ctx);
+ void create_set_pci_addr_cmd(struct pp_qos_dev *qdev, struct pp_qos_pci_addr *pci_addr);
+ void create_set_aqm_engine_cmd(struct pp_qos_dev *qdev, u8 aqm_engine);
++void create_get_version_cmd(const struct pp_qos_dev *qdev,
++			    struct fw_cmd_get_version *ver);
+ void print_fw_log(struct pp_qos_dev *qdev);
+ s32 qos_get_debug_stats(struct pp_qos_dev *qdev, debug_counters_t *dbg_stats);
+ s32 qos_get_aqm_info(struct pp_qos_dev *qdev, wred_aqm_db_t *aqm_db);
+--- a/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_main.c
++++ b/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_main.c
+@@ -3147,7 +3147,7 @@ out:
+ }
+ EXPORT_SYMBOL(pp_qos_codel_queue_stat_get);
+ 
+-s32 __qos_aqm_rlms_attach_get(struct pp_qos_dev *qdev, u8 sf_id, u32 *rlms,
++static s32 __qos_aqm_rlms_attach_get(struct pp_qos_dev *qdev, u8 sf_id, u32 *rlms,
+ 			      struct pp_qos_aqm_lld_sf_config *sf_cfg)
+ {
+ 	s32 rc = 0;
+@@ -3418,7 +3418,7 @@ out:
+ }
+ EXPORT_SYMBOL(pp_qos_set_aqm_engine);
+ 
+-s32 __qos_aqm_rlms_dettach_get(struct pp_qos_dev *qdev, u8 sf_id, u32 *rlms,
++static s32 __qos_aqm_rlms_dettach_get(struct pp_qos_dev *qdev, u8 sf_id, u32 *rlms,
+ 			       struct pp_qos_aqm_lld_sf_config *sf_cfg)
+ {
+ 	s32 rc = 0;
+@@ -4240,7 +4240,7 @@ out:
+ }
+ EXPORT_SYMBOL(pp_qos_get_fw_version);
+ 
+-s32 __qos_mem_allocate(struct pp_qos_dev *qdev)
++static s32 __qos_mem_allocate(struct pp_qos_dev *qdev)
+ {
+ 	struct hw_mem *mem = &qdev->hwmem;
+ 	u8 *virt;
+--- a/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_utils.c
++++ b/drivers/net/ppv4/pp-api/pp-qos-mgr/pp_qos_utils.c
+@@ -5280,7 +5280,7 @@ static void qos_dbg_dump_subtree(struct
+ 	}
+ }
+ 
+-void __qos_dbg_tree_show(struct pp_qos_dev *qdev, bool user_tree,
++static void __qos_dbg_tree_show(struct pp_qos_dev *qdev, bool user_tree,
+ 			 struct seq_file *s)
+ {
+ 	struct qos_node *node;
+--- a/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_debugfs.c
++++ b/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_debugfs.c
+@@ -170,7 +170,7 @@ static void __smgr_dbg_cb(struct pp_cb_a
+ /**
+  * @brief Dump all PP opened sessions
+  */
+-void __smgr_dbg_sessions_dump(struct seq_file *f)
++static void __smgr_dbg_sessions_dump(struct seq_file *f)
+ {
+ 	unsigned long *bmap;
+ 	u32 n_sessions;
+@@ -195,7 +195,7 @@ PP_DEFINE_DEBUGFS(sessions, __smgr_dbg_s
+ /**
+  * @brief Set session ID to use for dumping the session info
+  */
+-void __smgr_dbg_sessions_scan_state_set(char *cmd_buf, void *data)
++static void __smgr_dbg_sessions_scan_state_set(char *cmd_buf, void *data)
+ {
+ 	bool en;
+ 
+@@ -208,7 +208,7 @@ void __smgr_dbg_sessions_scan_state_set(
+ /**
+  * @brief Dump all PP inactive sessions
+  */
+-void __smgr_dbg_inact_sessions_dump(struct seq_file *f)
++static void __smgr_dbg_inact_sessions_dump(struct seq_file *f)
+ {
+ 	struct pp_request req;
+ 	u32 *sessions, n_sessions;
+@@ -230,7 +230,7 @@ PP_DEFINE_DEBUGFS(inact_sessions, __smgr
+ /**
+  * @brief Set session ID to use for dumping the session info
+  */
+-void __smgr_dbg_session_set(char *cmd_buf, void *data)
++static void __smgr_dbg_session_set(char *cmd_buf, void *data)
+ {
+ 	struct smgr_dbgfs_db *db = data;
+ 
+@@ -245,7 +245,7 @@ void __smgr_dbg_session_set(char *cmd_bu
+  * @brief Dump specific session si top data, uses session ID
+  *        that was set by xsession file
+  */
+-void __smgr_dbg_si_top_dump(struct seq_file *f, struct pp_si *si)
++static void __smgr_dbg_si_top_dump(struct seq_file *f, struct pp_si *si)
+ {
+ 	s32 i;
+ 	struct smgr_dbgfs_db *db = f->private;
+@@ -296,7 +296,7 @@ void __smgr_dbg_si_top_dump(struct seq_f
+  * @brief Dump specific session si data, uses session ID
+  *        that was set by xsession file
+  */
+-void __smgr_dbg_session_si_dump(struct seq_file *f)
++static void __smgr_dbg_session_si_dump(struct seq_file *f)
+ {
+ 	struct smgr_dbgfs_db *db = f->private;
+ 	struct pp_dsi dsi;
+@@ -473,7 +473,7 @@ PP_DEFINE_DEBUGFS(session_si, __smgr_dbg
+  * @brief Dump specific exception session si data, uses session
+  *        ID that was set by xsession file
+  */
+-void __smgr_dbg_exception_session_si_dump(struct seq_file *f)
++static void __smgr_dbg_exception_session_si_dump(struct seq_file *f)
+ {
+ 	struct pp_si si;
+ 	struct smgr_dbgfs_db *db = f->private;
+@@ -501,7 +501,7 @@ PP_DEFINE_DEBUGFS(exception_session_si,
+ /**
+  * @brief Dump fragmentation stats
+  */
+-void __smgr_dbg_frag_stats(struct seq_file *f)
++static void __smgr_dbg_frag_stats(struct seq_file *f)
+ {
+ 	struct frag_stats stats;
+ 	s32 ret;
+@@ -540,7 +540,7 @@ void __smgr_dbg_frag_stats(struct seq_fi
+ 
+ PP_DEFINE_DEBUGFS(frag_stats, __smgr_dbg_frag_stats, NULL);
+ 
+-s32 __smgr_aqm_sw_stats_get(void *_stats, u32 num_stats, void *data)
++static s32 __smgr_aqm_sw_stats_get(void *_stats, u32 num_stats, void *data)
+ {
+ 	struct aqm_sw_sf_stats *stats;
+ 	s32 ret = 0;
+@@ -559,7 +559,7 @@ s32 __smgr_aqm_sw_stats_get(void *_stats
+ 	return ret;
+ }
+ 
+-s32 __smgr_aqm_sw_stats_diff(void *pre, u32 num_pre, void *post,
++static s32 __smgr_aqm_sw_stats_diff(void *pre, u32 num_pre, void *post,
+ 							 u32 num_post, void *delta, u32 num_delta,
+ 							 void *data)
+ {
+@@ -579,7 +579,7 @@ s32 __smgr_aqm_sw_stats_diff(void *pre,
+ 	return 0;
+ }
+ 
+-s32 __smgr_aqm_sw_stats_show(char *buf, size_t sz, size_t *n, void *s,
++static s32 __smgr_aqm_sw_stats_show(char *buf, size_t sz, size_t *n, void *s,
+ 							 u32 num, void *data)
+ {
+ 	struct aqm_sw_sf_stats *stats, *it;
+@@ -620,7 +620,7 @@ s32 __smgr_aqm_sw_stats_show(char *buf,
+ 	return 0;
+ }
+ 
+-void __smgr_dbg_aqm_sw_stats_show(struct seq_file *f)
++static void __smgr_dbg_aqm_sw_stats_show(struct seq_file *f)
+ {
+ 	pp_stats_show_seq(f, sizeof(struct aqm_sw_sf_stats),
+ 			  PP_QOS_MAX_SERVICE_FLOWS,
+@@ -630,7 +630,7 @@ void __smgr_dbg_aqm_sw_stats_show(struct
+ 
+ PP_DEFINE_DEBUGFS(aqm_sw_stats, __smgr_dbg_aqm_sw_stats_show, NULL);
+ 
+-void __smgr_dbg_aqm_sw_pps_show(struct seq_file *f)
++static void __smgr_dbg_aqm_sw_pps_show(struct seq_file *f)
+ {
+ 	pp_pps_show_seq(f, sizeof(struct aqm_sw_sf_stats),
+ 			PP_QOS_MAX_SERVICE_FLOWS,
+@@ -646,7 +646,7 @@ static struct debugfs_file debugfs_aqm_s
+ 	{"pps",   &PP_DEBUGFS_FOPS(aqm_sw_pps)},
+ };
+ 
+-s32 __smgr_lld_stats_get(void *_stats, u32 num_stats, void *data)
++static s32 __smgr_lld_stats_get(void *_stats, u32 num_stats, void *data)
+ {
+ 	struct lld_sf_stats *stats;
+ 	s32 ret = 0;
+@@ -665,7 +665,7 @@ s32 __smgr_lld_stats_get(void *_stats, u
+ 	return ret;
+ }
+ 
+-s32 __smgr_lld_stats_diff(void *pre, u32 num_pre, void *post,
++static s32 __smgr_lld_stats_diff(void *pre, u32 num_pre, void *post,
+ 						  u32 num_post, void *delta, u32 num_delta,
+ 						  void *data)
+ {
+@@ -685,7 +685,7 @@ s32 __smgr_lld_stats_diff(void *pre, u32
+ 	return 0;
+ }
+ 
+-s32 __smgr_lld_stats_show(char *buf, size_t sz, size_t *n, void *s,
++static s32 __smgr_lld_stats_show(char *buf, size_t sz, size_t *n, void *s,
+ 						  u32 num, void *data)
+ {
+ 	struct lld_sf_stats *stats, *it;
+@@ -755,7 +755,7 @@ s32 __smgr_lld_stats_show(char *buf, siz
+ 		return 0;
+ }
+ 
+-void __smgr_dbg_lld_stats_show(struct seq_file *f)
++static void __smgr_dbg_lld_stats_show(struct seq_file *f)
+ {
+ 	pp_stats_show_seq(f, sizeof(struct lld_sf_stats),
+ 			  PP_QOS_MAX_LLD_SERVICE_FLOWS,
+@@ -765,7 +765,7 @@ void __smgr_dbg_lld_stats_show(struct se
+ 
+ PP_DEFINE_DEBUGFS(lld_stats, __smgr_dbg_lld_stats_show, NULL);
+ 
+-void __smgr_dbg_lld_pps_show(struct seq_file *f)
++static void __smgr_dbg_lld_pps_show(struct seq_file *f)
+ {
+ 	pp_pps_show_seq(f, sizeof(struct lld_sf_stats),
+ 			PP_QOS_MAX_LLD_SERVICE_FLOWS,
+@@ -785,7 +785,7 @@ static struct debugfs_file debugfs_lld_f
+  * @brief Dump specific session si and dsi raw data, uses session ID
+  *        that was set by xsession file
+  */
+-void __smgr_dbg_session_si_raw_dump(struct seq_file *f)
++static void __smgr_dbg_session_si_raw_dump(struct seq_file *f)
+ {
+ 	struct pp_hw_dsi hw_dsi;
+ 	struct pp_hw_si hw_si;
+@@ -1209,7 +1209,7 @@ static void __smgr_pr_sess_mod(struct se
+  * @brief Dump specific session info including packets and bytes
+  *        counters
+  */
+-void __smgr_dbg_xsession_dump(struct seq_file *f)
++static void __smgr_dbg_xsession_dump(struct seq_file *f)
+ {
+ 	struct sess_db_info *info;
+ 	struct pp_dsi dsi;
+@@ -1315,7 +1315,7 @@ PP_DEFINE_DEBUGFS(xsession, __smgr_dbg_x
+ /**
+  * @brief set function to configure xsession_all print mode
+  */
+-void __smgr_dbg_xsession_all_set(char *cmd_buf, void *data)
++static void __smgr_dbg_xsession_all_set(char *cmd_buf, void *data)
+ {
+ 	struct smgr_dbgfs_db *db = data;
+ 	u32 mode = dbg_xsession_mode_default;
+@@ -1339,7 +1339,7 @@ void __smgr_dbg_xsession_all_set(char *c
+ /**
+  * @brief Dump session info for all open sessions
+  */
+-void __smgr_dbg_xsession_all_dump(struct seq_file *f)
++static void __smgr_dbg_xsession_all_dump(struct seq_file *f)
+ {
+ 	struct smgr_dbgfs_db *db = f->private;
+ 	unsigned long *bmap;
+@@ -1385,7 +1385,7 @@ done:
+ PP_DEFINE_DEBUGFS(xsession_all, __smgr_dbg_xsession_all_dump,
+ 		__smgr_dbg_xsession_all_set);
+ 
+-void __smgr_dbg_stats_dump(struct seq_file *f)
++static void __smgr_dbg_stats_dump(struct seq_file *f)
+ {
+ 	struct smgr_stats stats;
+ 	u32 n_sessions;
+@@ -1494,7 +1494,7 @@ void __smgr_dbg_stats_dump(struct seq_fi
+ 	seq_puts(f,   "\n");
+ }
+ 
+-void __smgr_dbg_stats_reset(char *cmd_buf, void *data)
++static void __smgr_dbg_stats_reset(char *cmd_buf, void *data)
+ {
+ 	if (!strncmp(cmd_buf, "0", strlen("0")))
+ 		pp_smgr_stats_reset();
+@@ -1538,7 +1538,7 @@ static void __smgr_dbg_sess_del_help(voi
+ /**
+  * @brief Delete session
+  */
+-void __smgr_dbg_sess_delete(char *cmd_buf, void *data)
++static void __smgr_dbg_sess_delete(char *cmd_buf, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	struct pp_request req;
+@@ -1630,7 +1630,7 @@ static void __smgr_dbg_flush_help(void)
+  * @brief Change parser global configuration setting using debugfs
+  *        file
+  */
+-void __smgr_dbg_flush(char *cmd_buf, void *data)
++static void __smgr_dbg_flush(char *cmd_buf, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	struct pp_request req;
+@@ -1821,7 +1821,7 @@ static void __smgr_dbg_sess_set_dq_help(
+ /**
+  * @brief Set session's destination queue
+  */
+-void __smgr_dbg_session_dst_q_set(char *args, void *data)
++static void __smgr_dbg_session_dst_q_set(char *args, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	enum sess_set_dq_opts opt;
+@@ -1920,7 +1920,7 @@ static void __smgr_dbg_sess_stats_mod_he
+ /**
+  * @brief Modify session stats
+  */
+-void __smgr_dbg_session_stats_mod(char *args, void *data)
++static void __smgr_dbg_session_stats_mod(char *args, void *data)
+ 
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+@@ -2237,7 +2237,7 @@ opt_parse_err:
+  *        only the sessions who uses the tbm
+  * @param n_sessions number of sessions
+  */
+-void __smgr_dbg_tbm_sessions_get(u16 tbm, ulong *bmap, u32 n_sessions)
++static void __smgr_dbg_tbm_sessions_get(u16 tbm, ulong *bmap, u32 n_sessions)
+ {
+ 	struct pp_si si = { 0 };
+ 	u32 sess;
+@@ -2267,7 +2267,7 @@ void __smgr_dbg_tbm_sessions_get(u16 tbm
+ 	}
+ }
+ 
+-void __smgr_dbg_dtbm_show_all(struct seq_file *f)
++static void __smgr_dbg_dtbm_show_all(struct seq_file *f)
+ {
+ 	struct pp_dual_tbm cfg = { 0 };
+ 	ulong *sessions;
+@@ -2580,7 +2580,7 @@ static void __smgr_dbg_sgc(char *args_st
+ 		pr_err("operation failed, ret = %d\n", ret);
+ }
+ 
+-void __smgr_dbg_sgc_show_all(struct seq_file *f)
++static void __smgr_dbg_sgc_show_all(struct seq_file *f)
+ {
+ 	struct pp_stats stats = { 0 };
+ 	ulong *sessions;
+@@ -2633,7 +2633,7 @@ done:
+ 
+ PP_DEFINE_DEBUGFS(sgc, __smgr_dbg_sgc_show_all, __smgr_dbg_sgc);
+ 
+-s32 __smgr_reass_stats_get(void *_stats, u32 num_stats, void *data)
++static s32 __smgr_reass_stats_get(void *_stats, u32 num_stats, void *data)
+ {
+ 	struct reassembly_stats *stats;
+ 	s32 ret = 0;
+@@ -2652,7 +2652,7 @@ s32 __smgr_reass_stats_get(void *_stats,
+ 	return ret;
+ }
+ 
+-s32 __smgr_reass_stats_diff(void *pre, u32 num_pre, void *post, u32 num_post,
++static s32 __smgr_reass_stats_diff(void *pre, u32 num_pre, void *post, u32 num_post,
+ 			    void *delta, u32 num_delta, void *data)
+ {
+ 	struct reassembly_stats *__pre, *__post, *__delta;
+@@ -2671,7 +2671,7 @@ s32 __smgr_reass_stats_diff(void *pre, u
+ 	return 0;
+ }
+ 
+-s32 __smgr_reass_stats_show(char *buf, size_t sz, size_t *n, void *s, u32 num,
++static s32 __smgr_reass_stats_show(char *buf, size_t sz, size_t *n, void *s, u32 num,
+ 			    void *data)
+ {
+ 	struct reassembly_stats *stats, *it;
+@@ -2738,7 +2738,7 @@ s32 __smgr_reass_stats_show(char *buf, s
+ 	return 0;
+ }
+ 
+-void __smgr_dbg_reass_stats_show(struct seq_file *f)
++static void __smgr_dbg_reass_stats_show(struct seq_file *f)
+ {
+ 	pp_stats_show_seq(f, sizeof(struct reassembly_stats),
+ 			  UC_CPUS_REASS_MAX, __smgr_reass_stats_get,
+@@ -2747,7 +2747,7 @@ void __smgr_dbg_reass_stats_show(struct
+ 
+ PP_DEFINE_DEBUGFS(reass_stats, __smgr_dbg_reass_stats_show, NULL);
+ 
+-void __smgr_dbg_reass_pps_show(struct seq_file *f)
++static void __smgr_dbg_reass_pps_show(struct seq_file *f)
+ {
+ 	pp_pps_show_seq(f, sizeof(struct reassembly_stats), UC_CPUS_REASS_MAX,
+ 			__smgr_reass_stats_get, __smgr_reass_stats_diff,
+@@ -2770,7 +2770,7 @@ PP_DEFINE_DBGFS_ATT(reass_timeout, NULL,
+ /**
+  * @brief Dump FV comparison from xsi and the classifier
+  */
+-void __smgr_dbg_session_compare_last_fv_dump(struct seq_file *f)
++static void __smgr_dbg_session_compare_last_fv_dump(struct seq_file *f)
+ {
+ 	struct pp_hw_si hw_si;
+ 	struct sess_db_info info;
+@@ -2873,7 +2873,7 @@ void __smgr_dbg_session_compare_last_fv_
+ PP_DEFINE_DEBUGFS(session_compare_last_fv,
+ 		  __smgr_dbg_session_compare_last_fv_dump, NULL);
+ 
+-s32 sess_update_get_si(char *field, u32 id, struct pp_hw_si *si)
++static s32 sess_update_get_si(char *field, u32 id, struct pp_hw_si *si)
+ {
+ 	/* Make sure first property is the session id */
+ 	if (strncmp(field, "id", strlen("id"))) {
+@@ -2890,7 +2890,7 @@ s32 sess_update_get_si(char *field, u32
+ 	return 0;
+ }
+ 
+-void sess_update_set(char *cmd_buf, void *data)
++static void sess_update_set(char *cmd_buf, void *data)
+ {
+ 	u8 *field;
+ 	char *tok, *ptr, *pval;
+@@ -2945,7 +2945,7 @@ out:
+ 	kfree(field);
+ }
+ 
+-void sess_update_help(struct seq_file *f)
++static void sess_update_help(struct seq_file *f)
+ {
+ 	u32 idx;
+ 
+@@ -2976,7 +2976,7 @@ static const match_table_t sess_mirrorin
+ 	{ 0 },
+ };
+ 
+-void sess_mirroring_set(char *cmd_buf, void *data)
++static void sess_mirroring_set(char *cmd_buf, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	struct pp_nf_info nf;
+@@ -3125,7 +3125,7 @@ opt_parse_err:
+ 	pr_err("Failed to parse %s value\n", tok);
+ }
+ 
+-void sess_mirroring_help(struct seq_file *f)
++static void sess_mirroring_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "Enable:\n");
+ 	seq_puts(f, "echo en=1 id=[sess_id] q=[phy queue id] gpid=[new_gpid] > sess_mirroring\n");
+@@ -3343,7 +3343,7 @@ static struct debugfs_file debugfs_mcast
+ /**
+  * @brief Debugfs synch queue db show API
+  */
+-void __smgr_dbg_sq_dump_show(struct seq_file *f)
++static void __smgr_dbg_sq_dump_show(struct seq_file *f)
+ {
+ 	smgr_sq_dbg_dump();
+ }
+--- a/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_lro_debugfs.c
++++ b/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_lro_debugfs.c
+@@ -56,7 +56,7 @@ const char *lro_flds[] = {
+ 	"policy"
+ };
+ 
+-void lro_conf_update_help(void)
++static void lro_conf_update_help(void)
+ {
+ 	u32 idx;
+ 
+--- a/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_tdox.c
++++ b/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_tdox.c
+@@ -410,7 +410,7 @@ static void tdox_ent_free(struct smgr_td
+ 	ent->state = TDOX_FREE;
+ }
+ 
+-s32 smgr_tdox_session_stats_get(u32 id, struct pp_stats *stats)
++static s32 smgr_tdox_session_stats_get(u32 id, struct pp_stats *stats)
+ {
+ 	struct pp_dsi dsi;
+ 	s32 ret;
+--- a/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_tdox_debugfs.c
++++ b/drivers/net/ppv4/pp-api/pp-session-mgr/pp_session_mgr_tdox_debugfs.c
+@@ -244,7 +244,7 @@ PP_DEFINE_DEBUGFS(tdox_stats, __smgr_dbg
+ PP_DEFINE_DEBUGFS(tdox_clr_stats, __smgr_dbg_tdox_clr_stats, NULL);
+ PP_DEFINE_DEBUGFS(tdox_pps_stats, __smgr_dbg_tdox_pps_stats, NULL);
+ 
+-void tdox_conf_update_help(void)
++static void tdox_conf_update_help(void)
+ {
+ 	u32 idx;
+ 
+--- a/drivers/net/ppv4/pp-dev/pp_dev.h
++++ b/drivers/net/ppv4/pp-dev/pp_dev.h
+@@ -90,5 +90,6 @@ struct pp_dev_priv {
+ s32 pp_dts_cfg_get(struct platform_device *pdev, struct pp_dts_cfg *cfg);
+ void pp_dts_cfg_dump(struct pp_dts_cfg *cfg);
+ void pp_fpga_cfg_get(struct pp_dts_cfg *cfg);
++s32 pp_dev_late_init(void);
+ 
+ #endif /* __PP_DEV_H__ */
+--- a/drivers/net/ppv4/pp-dev/pp_dts.c
++++ b/drivers/net/ppv4/pp-dev/pp_dts.c
+@@ -855,7 +855,7 @@ static s32 dts_uc_cfg(struct pp_dts_cfg
+ 	return 0;
+ }
+ 
+-s32 __dts_cfg_get(struct pp_dts_cfg *dts_cfg)
++static s32 __dts_cfg_get(struct pp_dts_cfg *dts_cfg)
+ {
+ 	s32 ret = 0;
+ 
+--- a/drivers/net/ppv4/pp-hal/buffer-manager/bm.c
++++ b/drivers/net/ppv4/pp-hal/buffer-manager/bm.c
+@@ -46,7 +46,7 @@ struct bmgr_db *db;
+ u64 bm_base_addr;
+ u64 bm_ram_base_addr;
+ 
+-s32 __bm_pool_burst_size_set(u8 pool_id, u8 burst_size)
++static s32 __bm_pool_burst_size_set(u8 pool_id, u8 burst_size)
+ {
+ 	u32 reg_val;
+ 
+@@ -74,7 +74,7 @@ s32 __bm_pool_burst_size_set(u8 pool_id,
+ 	return 0;
+ }
+ 
+-s32 __bm_pool_num_bursts_set(u8 pool_id, u8 num_bursts)
++static s32 __bm_pool_num_bursts_set(u8 pool_id, u8 num_bursts)
+ {
+ 	u32 reg_val;
+ 
+--- a/drivers/net/ppv4/pp-hal/checker/checker.c
++++ b/drivers/net/ppv4/pp-hal/checker/checker.c
+@@ -74,7 +74,7 @@ u64 chk_cache_base_addr; /* counters cac
+ /**
+  * @brief Acquire checker lock
+  */
+-void __chk_lock(void)
++static void __chk_lock(void)
+ {
+ 	pr_debug("caller %ps\n", __builtin_return_address(0));
+ 	/* we are not allowed to run in irq context */
+@@ -85,7 +85,7 @@ void __chk_lock(void)
+ /**
+  * @brief Release checker lock
+  */
+-void __chk_unlock(void)
++static void __chk_unlock(void)
+ {
+ 	pr_debug("caller %ps\n", __builtin_return_address(0));
+ 	spin_unlock_bh(&db->lock);
+@@ -1226,7 +1226,7 @@ static void __chk_cntr_cache_init(void)
+ 	chk_cntr_cache_bypass_set(false);
+ }
+ 
+-s32 __chk_ddr_allocate(void)
++static s32 __chk_ddr_allocate(void)
+ {
+ 	db->dsi_sz = PAGE_ALIGN(db->n_sessions * sizeof(struct pp_hw_dsi));
+ 	db->dsi_base_virt = pp_dma_alloc(db->dsi_sz, &db->dsi_base_phys,
+@@ -1242,7 +1242,7 @@ s32 __chk_ddr_allocate(void)
+ 	return 0;
+ }
+ 
+-void __chk_ddr_free(void)
++static void __chk_ddr_free(void)
+ {
+ 	if (db->dsi_base_virt)
+ 		pp_dma_free(db->dsi_base_virt, db->dsi_sz);
+--- a/drivers/net/ppv4/pp-hal/checker/checker.h
++++ b/drivers/net/ppv4/pp-hal/checker/checker.h
+@@ -279,6 +279,8 @@ s32 chk_exception_session_get(struct exc
+  */
+ s32 chk_exception_session_si_get(u32 id, struct pp_si *alt_si);
+ 
++s32 chk_exception_session_si_set(u32 id, struct pp_si *alt_si);
++
+ /**
+  * @brief Get exception mapping
+  * @param port ingress port
+@@ -507,16 +509,16 @@ s32 chk_dual_tbm_session_detach(u16 tbm)
+ /**
+  * @brief Get TBM mode description string
+  * @param m mode index
+- * @return const char* const mode description
++ * @return const char* mode description
+  */
+-const char *const chk_tbm_mode_str(enum pp_tbm_mode m);
++const char *chk_tbm_mode_str(enum pp_tbm_mode m);
+ 
+ /**
+  * @brief Get TBM packet length type description string
+  * @param t length type index
+- * @return const char* const length type description
++ * @return const char* length type description
+  */
+-const char *const chk_tbm_len_type_str(enum pp_tbm_len_type t);
++const char *chk_tbm_len_type_str(enum pp_tbm_len_type t);
+ 
+ /**
+  * @brief Test whether the specified dual tbm is allocated.
+--- a/drivers/net/ppv4/pp-hal/checker/checker_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/checker/checker_debugfs.c
+@@ -37,12 +37,12 @@
+  */
+ static struct dentry *dbgfs;
+ 
+-void sq_enable_help(struct seq_file *f)
++static void sq_enable_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<entry id> <session id> <phy queue id>\n");
+ }
+ 
+-void sq_enable_set(char *cmd_buf, void *data)
++static void sq_enable_set(char *cmd_buf, void *data)
+ {
+ 	u32 sess_id;
+ 	u16 queue;
+@@ -59,12 +59,12 @@ void sq_enable_set(char *cmd_buf, void *
+ 
+ PP_DEFINE_DEBUGFS(sq_enable, sq_enable_help, sq_enable_set);
+ 
+-void sq_disable_help(struct seq_file *f)
++static void sq_disable_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<entry id>\n");
+ }
+ 
+-void sq_disable_set(char *cmd_buf, void *data)
++static void sq_disable_set(char *cmd_buf, void *data)
+ {
+ 	u8 ent_id;
+ 
+@@ -79,12 +79,12 @@ void sq_disable_set(char *cmd_buf, void
+ 
+ PP_DEFINE_DEBUGFS(sq_disable, sq_disable_help, sq_disable_set);
+ 
+-void exception_map_set_help(struct seq_file *f)
++static void exception_map_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<ingress port> <tc> <hoh> <exception session id>\n");
+ }
+ 
+-void exception_map_set(char *cmd_buf, void *data)
++static void exception_map_set(char *cmd_buf, void *data)
+ {
+ 	u16 port;
+ 	u8 tc, hoh, id;
+@@ -103,12 +103,12 @@ void exception_map_set(char *cmd_buf, vo
+ 
+ PP_DEFINE_DEBUGFS(map_set, exception_map_set_help, exception_map_set);
+ 
+-void exception_map_get_help(struct seq_file *f)
++static void exception_map_get_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<ingress port> <tc> <hoh>\n");
+ }
+ 
+-void exception_map_get(char *cmd_buf, void *data)
++static void exception_map_get(char *cmd_buf, void *data)
+ {
+ 	u16 port;
+ 	u8 tc, hoh, id;
+@@ -129,7 +129,7 @@ void exception_map_get(char *cmd_buf, vo
+ 
+ PP_DEFINE_DEBUGFS(map_get, exception_map_get_help, exception_map_get);
+ 
+-void excep_port_map_set_help(struct seq_file *f)
++static void excep_port_map_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<ingress port> #1 #2 #3...#16\n");
+ 	seq_puts(f, "#1 - id for tc=0 hoh=0\n");
+@@ -141,7 +141,7 @@ void excep_port_map_set_help(struct seq_
+ 	seq_puts(f, "#16 - id for tc=3 hoh=3\n");
+ }
+ 
+-void excep_port_map_set(char *cmd_buf, void *data)
++static void excep_port_map_set(char *cmd_buf, void *data)
+ {
+ 	u16 port;
+ 	u8 id[PP_MAX_TC][CHK_HOH_MAX];
+@@ -163,12 +163,12 @@ void excep_port_map_set(char *cmd_buf, v
+ 
+ PP_DEFINE_DEBUGFS(port_map_set, excep_port_map_set_help, excep_port_map_set);
+ 
+-void excep_port_map_get_help(struct seq_file *f)
++static void excep_port_map_get_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<ingress port>\n");
+ }
+ 
+-void excep_port_map_get(char *cmd_buf, void *data)
++static void excep_port_map_get(char *cmd_buf, void *data)
+ {
+ 	u16 port;
+ 	u8 id[PP_MAX_TC][CHK_HOH_MAX];
+@@ -196,12 +196,12 @@ void excep_port_map_get(char *cmd_buf, v
+ 
+ PP_DEFINE_DEBUGFS(port_map_get, excep_port_map_get_help, excep_port_map_get);
+ 
+-void exception_set_help(struct seq_file *f)
++static void exception_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<id> <port> <queue> <color> <flags_bitmap>\n");
+ }
+ 
+-void exception_set(char *cmd_buf, void *data)
++static void exception_set(char *cmd_buf, void *data)
+ {
+ 	struct exception_session_cfg chk_cfg;
+ 	struct pp_port_cfg port_info;
+@@ -244,7 +244,7 @@ void exception_set(char *cmd_buf, void *
+ 
+ PP_DEFINE_DEBUGFS(excep_set, exception_set_help, exception_set);
+ 
+-void exception_tbm_set(char *cmd_buf, void *data)
++static void exception_tbm_set(char *cmd_buf, void *data)
+ {
+ 	struct exception_session_cfg chk_cfg;
+ 	struct pp_port_cfg port_info;
+@@ -288,7 +288,7 @@ void exception_tbm_set(char *cmd_buf, vo
+ 	}
+ }
+ 
+-void exception_tbm_set_help(struct seq_file *f)
++static void exception_tbm_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<id> <tbm0> <tbm1> <tbm2> <tbm3> <tbm4>\n");
+ 	seq_puts(f, "PP_TBM_INVALID = 65535 \n");
+@@ -600,7 +600,7 @@ static inline void __pr_tbm(struct seq_f
+ 	seq_puts(f, " |\n");
+ }
+ 
+-void __chk_dbg_tbm_show_all(struct seq_file *f)
++static void __chk_dbg_tbm_show_all(struct seq_file *f)
+ {
+ 	struct dual_tbm_db_info dtbm = { 0 };
+ 	struct tbm_cfg          ctbm = { 0 };
+@@ -746,7 +746,7 @@ opt_parse_err:
+ 	pr_err("Failed to parse input\n");
+ }
+ 
+-void crawler_show_all(struct seq_file *f)
++static void crawler_show_all(struct seq_file *f)
+ {
+ 	struct crawler_cfg cfg;
+ 	s32 ret;
+@@ -917,7 +917,7 @@ PP_DEFINE_DBGFS_ATT(cntr_cache_bypass, _
+ /**
+  * @brief Debugfs stats show API, prints module statistics
+  */
+-void __chk_exceptions_stats_show(struct seq_file *f)
++static void __chk_exceptions_stats_show(struct seq_file *f)
+ {
+ 	pp_stats_show_seq(f, sizeof(struct pp_stats),
+ 			  CHK_NUM_EXCEPTION_SESSIONS, chk_exceptions_stats_get,
+@@ -926,7 +926,7 @@ void __chk_exceptions_stats_show(struct
+ 
+ PP_DEFINE_DEBUGFS(exceptions_stats, __chk_exceptions_stats_show, NULL);
+ 
+-void __chk_exceptions_pps_show(struct seq_file *f)
++static void __chk_exceptions_pps_show(struct seq_file *f)
+ {
+ 	pp_pps_show_seq(f, sizeof(struct pp_stats), CHK_NUM_EXCEPTION_SESSIONS,
+ 			chk_exceptions_stats_get, chk_exceptions_stats_diff,
+@@ -940,7 +940,7 @@ struct chk_full_stats {
+ 	struct chk_dbg_stats dbg;
+ };
+ 
+-s32 chk_global_stats_get(void *stats, u32 num_stats, void *data)
++static s32 chk_global_stats_get(void *stats, u32 num_stats, void *data)
+ {
+ 	struct chk_full_stats *s = (struct chk_full_stats *)stats;
+ 	s32 ret;
+@@ -955,7 +955,7 @@ s32 chk_global_stats_get(void *stats, u3
+ /**
+  * @brief Dump checker global stats
+  */
+-s32 chk_global_stats_show(char *buf, size_t sz, size_t *n, void *stats,
++static s32 chk_global_stats_show(char *buf, size_t sz, size_t *n, void *stats,
+ 			   u32 num_stats, void *data)
+ {
+ 	struct chk_full_stats *st = (struct chk_full_stats *)stats;
+@@ -989,7 +989,7 @@ s32 chk_global_stats_show(char *buf, siz
+ 	return 0;
+ }
+ 
+-s32 chk_global_stats_diff(void *pre, u32 num_pre, void *post, u32 num_post,
++static s32 chk_global_stats_diff(void *pre, u32 num_pre, void *post, u32 num_post,
+ 			  void *delta, u32 num_delta, void *data)
+ {
+ 	struct chk_full_stats *pre_it, *post_it, *delta_it;
+@@ -1009,21 +1009,21 @@ s32 chk_global_stats_diff(void *pre, u32
+ 	return 0;
+ }
+ 
+-void chk_global_pps_seqfile(struct seq_file *f)
++static void chk_global_pps_seqfile(struct seq_file *f)
+ {
+ 	pp_pps_show_seq(f, sizeof(struct chk_full_stats), 1,
+ 			chk_global_stats_get, chk_global_stats_diff,
+ 			chk_global_stats_show, NULL);
+ }
+ 
+-void chk_global_stats_seqfile(struct seq_file *f)
++static void chk_global_stats_seqfile(struct seq_file *f)
+ {
+ 	pp_stats_show_seq(f, sizeof(struct chk_full_stats),
+ 			  1, chk_global_stats_get,
+ 			  chk_global_stats_show, NULL);
+ }
+ 
+-void chk_global_reset(char *cmd_buf, void *data)
++static void chk_global_reset(char *cmd_buf, void *data)
+ {
+ 	u32 reset;
+ 
+--- a/drivers/net/ppv4/pp-hal/checker/checker_sgc.c
++++ b/drivers/net/ppv4/pp-hal/checker/checker_sgc.c
+@@ -410,7 +410,7 @@ static inline bool __sgc_is_owner_valid(
+ 	return false;
+ }
+ 
+-bool __sgc_is_group_owner(u32 owner, struct grp_db_info *grp)
++static bool __sgc_is_group_owner(u32 owner, struct grp_db_info *grp)
+ {
+ 	if (unlikely(!__sgc_is_owner_valid(owner)))
+ 		return false;
+@@ -869,7 +869,7 @@ s32 chk_sgc_session_detach(u8 grp, u16 c
+ /**
+  * @brief Init sgc database
+  */
+-s32 __sgc_db_init(void)
++static s32 __sgc_db_init(void)
+ {
+ 	/* Allocate db */
+ 	db = devm_kzalloc(pp_dev_get(), sizeof(*db), GFP_KERNEL);
+@@ -889,7 +889,7 @@ s32 __sgc_db_init(void)
+ /**
+  * @brief Destroy sgc database
+  */
+-void __sgc_db_destroy(void)
++static void __sgc_db_destroy(void)
+ {
+ 	if (unlikely(!db))
+ 		return;
+--- a/drivers/net/ppv4/pp-hal/checker/checker_tbm.c
++++ b/drivers/net/ppv4/pp-hal/checker/checker_tbm.c
+@@ -823,14 +823,14 @@ unlock:
+ 	return ret;
+ }
+ 
+-const char * const chk_tbm_mode_str(enum pp_tbm_mode m)
++const char *chk_tbm_mode_str(enum pp_tbm_mode m)
+ {
+ 	if (likely(m < PP_TBM_MODES_NUM))
+ 		return mode_str[m];
+ 	return mode_str[PP_TBM_MODES_NUM];
+ }
+ 
+-const char * const chk_tbm_len_type_str(enum pp_tbm_len_type t)
++const char *chk_tbm_len_type_str(enum pp_tbm_len_type t)
+ {
+ 	if (likely(t < PP_TBM_LEN_TYPES_NUM))
+ 		return len_type_str[t];
+--- a/drivers/net/ppv4/pp-hal/classifier/classifier.c
++++ b/drivers/net/ppv4/pp-hal/classifier/classifier.c
+@@ -278,7 +278,7 @@ s32 cls_sig_cache_long_trans_cntr_thr_ge
+ 	return 0;
+ }
+ 
+-void __cls_sig_cache_stats_get(enum cls_sig_cache cache,
++static void __cls_sig_cache_stats_get(enum cls_sig_cache cache,
+ 			       u32 *hit, u32 *long_trns)
+ {
+ 	unsigned long hist_cntr_addr, lt_cntr_addr;
+--- a/drivers/net/ppv4/pp-hal/classifier/classifier_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/classifier/classifier_debugfs.c
+@@ -45,7 +45,7 @@ const char * const cls_stm_str[] = {
+ /**
+  * @brief Debugfs FV last show API
+  */
+-void cls_dbg_last_fv_show(struct seq_file *f)
++static void cls_dbg_last_fv_show(struct seq_file *f)
+ {
+ 	u32 i, fv[CLS_DBG_FV_NUM_REGS];
+ 
+@@ -68,7 +68,7 @@ PP_DEFINE_DEBUGFS(last_fv_show, cls_dbg_
+ /**
+  * @brief Debugfs FV mask show API
+  */
+-void cls_dbg_fv_mask_show(struct seq_file *f)
++static void cls_dbg_fv_mask_show(struct seq_file *f)
+ {
+ 	u32 i, mask[CLS_FV_MSK_NUM_REGS];
+ 
+@@ -89,7 +89,7 @@ void cls_dbg_fv_mask_show(struct seq_fil
+ /**
+  * @brief Reset lookup counters using debugfs file
+  */
+-void cls_dbg_fv_gmask_reset(char *cmd_buf, void *data)
++static void cls_dbg_fv_gmask_reset(char *cmd_buf, void *data)
+ {
+ 	s32  err;
+ 	u32  mask[CLS_FV_MSK_NUM_REGS];
+@@ -119,7 +119,7 @@ PP_DEFINE_DEBUGFS(fv_mask, cls_dbg_fv_ma
+ /**
+  * @brief Debugfs cuckoo hash config show API
+  */
+-void cls_dbg_cuckoo_cfg_show(struct seq_file *f)
++static void cls_dbg_cuckoo_cfg_show(struct seq_file *f)
+ {
+ 	cls_cuckoo_hash_cfg_dump();
+ }
+@@ -129,7 +129,7 @@ PP_DEFINE_DEBUGFS(cuckoo_cfg_show, cls_d
+ /**
+  * @brief Debugfs cuckoo hash stats show API
+  */
+-void cls_dbg_cuckoo_stats_show(struct seq_file *f)
++static void cls_dbg_cuckoo_stats_show(struct seq_file *f)
+ {
+ 	cls_cuckoo_hash_stats_dump();
+ }
+@@ -139,7 +139,7 @@ PP_DEFINE_DEBUGFS(cuckoo_stats_show, cls
+ /**
+  * @brief Debugfs last hash show API
+  */
+-void cls_dbg_last_hash_show(struct seq_file *f)
++static void cls_dbg_last_hash_show(struct seq_file *f)
+ {
+ 	struct pp_hash hash;
+ 
+@@ -425,7 +425,7 @@ PP_DEFINE_DEBUGFS(cls_dbg_hash_calc, cls
+ /**
+  * @brief Debugfs lookup stats show API
+  */
+-void cls_dbg_lu_stats_show(struct seq_file *f)
++static void cls_dbg_lu_stats_show(struct seq_file *f)
+ {
+ 	struct cls_lu_thrd_stats stats;
+ 	u32 thrd, num_threads = 0;
+@@ -458,7 +458,7 @@ void cls_dbg_lu_stats_show(struct seq_fi
+ /**
+  * @brief Reset lookup counters using debugfs file
+  */
+-void cls_dbg_lu_stats_reset(char *cmd_buf, void *data)
++static void cls_dbg_lu_stats_reset(char *cmd_buf, void *data)
+ {
+ 	bool reset;
+ 
+@@ -851,7 +851,7 @@ PP_DEFINE_DBGFS_ATT(cls_dbg_cache_long_t
+ /**
+  * @brief Debugfs signature cache stats show API
+  */
+-void cls_dbg_sig_cache_stats_show(struct seq_file *f)
++static void cls_dbg_sig_cache_stats_show(struct seq_file *f)
+ {
+ 	u32 c1_hit, c2_hit, c1_long_trns, c2_long_trns;
+ 
+@@ -922,7 +922,7 @@ PP_DEFINE_DBGFS_ATT(sess_cache_bypass, _
+ /**
+  * @brief Debugfs static session delete API
+  */
+-void cls_dbg_static_sess_del(struct seq_file *f)
++static void cls_dbg_static_sess_del(struct seq_file *f)
+ {
+ 	struct pp_hash hash;
+ 
+@@ -942,7 +942,7 @@ PP_DEFINE_DEBUGFS(static_sess_del, cls_d
+ /**
+  * @brief Debugfs static session lookup API
+  */
+-void cls_dbg_static_sess_lookup(struct seq_file *f)
++static void cls_dbg_static_sess_lookup(struct seq_file *f)
+ {
+ 	u32 sess_id, fv[CLS_DBG_FV_NUM_REGS] = { 0 };
+ 	struct pp_hash hash;
+@@ -1033,7 +1033,7 @@ PP_DEFINE_DEBUGFS(bridge_sess_create, cl
+ /**
+  * @brief Debugfs static session add API
+  */
+-void cls_dbg_l2_sess_create(struct seq_file *f)
++static void cls_dbg_l2_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1082,7 +1082,7 @@ PP_DEFINE_DEBUGFS(l2_sess_create, cls_db
+ /**
+  * @brief Debugfs static session add API
+  */
+-void cls_dbg_vlan_add_sess_create(struct seq_file *f)
++static void cls_dbg_vlan_add_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1134,7 +1134,7 @@ PP_DEFINE_DEBUGFS(vlan_add_sess_create,
+ /**
+  * @brief Debugfs static session add API
+  */
+-void cls_dbg_vlan_rmv_sess_create(struct seq_file *f)
++static void cls_dbg_vlan_rmv_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1186,7 +1186,7 @@ PP_DEFINE_DEBUGFS(vlan_rmv_sess_create,
+  *        replacing the L2 and doing nat on the L3 ipv4, replace
+  *        ip address, tos and update checksum
+  */
+-void cls_dbg_ipv6_routed_sess_create(struct seq_file *f)
++static void cls_dbg_ipv6_routed_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1242,7 +1242,7 @@ PP_DEFINE_DEBUGFS(ipv6_routed_sess_creat
+  *        replacing the L2 and doing nat on the L3 ipv4, replace
+  *        ip address, tos and update checksum
+  */
+-void cls_dbg_v4_nat_sess_create(struct seq_file *f)
++static void cls_dbg_v4_nat_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1310,7 +1310,7 @@ PP_DEFINE_DEBUGFS(v4_nat_sess_create, cl
+  * @brief Debugfs static session add API - this session is
+  *        replacing the L2 with new gre header
+  */
+-void cls_dbg_gre_v4_v4_us_sess_create(struct seq_file *f)
++static void cls_dbg_gre_v4_v4_us_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1378,7 +1378,7 @@ PP_DEFINE_DEBUGFS(gre_v4_v4_us_sess_crea
+  * @brief Debugfs static session add API - this session is
+  *        replacing the gre header with L2 header
+  */
+-void cls_dbg_gre_v4_v4_ds_sess_create(struct seq_file *f)
++static void cls_dbg_gre_v4_v4_ds_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1447,7 +1447,7 @@ PP_DEFINE_DEBUGFS(gre_v4_v4_ds_sess_crea
+  *        updating the udp csum, replace ip address, tos and
+  *        update checksum
+  */
+-void cls_dbg_tcp_v4_nat_sess_create(struct seq_file *f)
++static void cls_dbg_tcp_v4_nat_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1521,7 +1521,7 @@ PP_DEFINE_DEBUGFS(tcp_v4_nat_sess_create
+  *        updating the udp csum, replace ip address, tos and
+  *        update checksum
+  */
+-void cls_dbg_udp_v4_nat_sess_create(struct seq_file *f)
++static void cls_dbg_udp_v4_nat_sess_create(struct seq_file *f)
+ {
+ 	struct pp_hw_si si;
+ 	struct pp_hash hash;
+@@ -1592,7 +1592,7 @@ PP_DEFINE_DEBUGFS(udp_v4_nat_sess_create
+ /**
+  * @brief Dump status word
+  */
+-void __cls_stw_show(struct seq_file *f)
++static void __cls_stw_show(struct seq_file *f)
+ {
+ 	struct buf_fld_info *fld;
+ 	struct cls_hw_stw hw_stw;
+@@ -1625,7 +1625,7 @@ PP_DEFINE_DEBUGFS(stw_show, __cls_stw_sh
+ /**
+  * @brief Dump classifier stats
+  */
+-void __cls_global_stats_show(struct seq_file *f)
++static void __cls_global_stats_show(struct seq_file *f)
+ {
+ 	struct cls_stats stats;
+ 
+--- a/drivers/net/ppv4/pp-hal/infra/infra_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/infra/infra_debugfs.c
+@@ -187,7 +187,7 @@ static void __infra_mod_cru_rst_help(voi
+ /**
+  * @brief Set modules dynamic clock
+  */
+-void __infra_mod_cru_reset(char *cmd_buf, void *data)
++static void __infra_mod_cru_reset(char *cmd_buf, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	enum mod_cru_rst_opts opt;
+@@ -271,7 +271,7 @@ static void __infra_mod_dclk_set_help(vo
+ /**
+  * @brief Set modules dynamic clock
+  */
+-void __infra_mod_dclk_set(char *cmd_buf, void *data)
++static void __infra_mod_dclk_set(char *cmd_buf, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	enum mod_dclk_opts opt;
+--- a/drivers/net/ppv4/pp-hal/micro-controller/uc.c
++++ b/drivers/net/ppv4/pp-hal/micro-controller/uc.c
+@@ -1336,7 +1336,7 @@ s32 uc_fat_entry_set(bool uc_is_egr, u8
+  * @param sz size to map in bytes
+  * @param cnt set to the number of entries to map in the table
+  */
+-void fat_addr_fixup(struct fat_tbl *fat, u64 *addr, size_t *sz, u32 *cnt)
++static void fat_addr_fixup(struct fat_tbl *fat, u64 *addr, size_t *sz, u32 *cnt)
+ {
+ 	size_t align_diff = *addr - (*addr & fat->msb_msk);
+ 	u32 _cnt;
+@@ -1437,7 +1437,7 @@ alloc_entries:
+ 	return 0;
+ }
+ 
+-bool fat_is_addr_mapped(struct fat_tbl *fat, u64 addr, size_t win)
++static bool fat_is_addr_mapped(struct fat_tbl *fat, u64 addr, size_t win)
+ {
+ 	u16 cnt, msb, _msb;
+ 	u16 i, start;
+@@ -1721,7 +1721,7 @@ u32 uc_cpu_sleep_count(bool uc_is_egr, u
+ 		return PP_REG_RD32(UC_B_INGRESS_CPU_SLEEP_CNT(cid));
+ }
+ 
+-s32 __nf_reass_set(u16 tx_queue, u16 dflt_hif, u16 uc_q)
++static s32 __nf_reass_set(u16 tx_queue, u16 dflt_hif, u16 uc_q)
+ {
+ 	struct reassembly_info info;
+ 	struct pp_si dflt_si;
+@@ -1963,7 +1963,7 @@ void uc_egr_tdox_stats_reset(u32 dccm_ad
+ 	memset_io((void *)addr, 0, size);
+ }
+ 
+-s32 __uc_egr_info_set(struct uc_init_params *cfg)
++static s32 __uc_egr_info_set(struct uc_init_params *cfg)
+ {
+ 	struct eg_uc_init_info info;
+ 	struct pp_rx_dma_init_params rxdma_cfg;
+@@ -2092,7 +2092,7 @@ s32 uc_ing_db_get(struct ingress_uc_gdb
+ 	return 0;
+ }
+ 
+-s32 uc_ing_logger_init(void)
++static s32 uc_ing_logger_init(void)
+ {
+ 	struct uc_ing_cmd msg = {0};
+ 	int ret;
+@@ -2116,7 +2116,7 @@ s32 uc_ing_logger_init(void)
+ 	return -EINVAL;
+ }
+ 
+-void uc_ing_init_dccm(void)
++static void uc_ing_init_dccm(void)
+ {
+ 	u32 i, chk_base;
+ 	phys_addr_t addr; /* checker base register address in dccm */
+@@ -2326,7 +2326,7 @@ dma_addr_t uc_egr_lld_aqm_info_phys_addr
+ 
+ #define UC_PP_REGS_MAP_SZ (UC_FAT_ENT_WIN_SZ * 4) /* 256 MB */
+ 
+-s32 uc_init_fat(struct uc_init_params *param, struct fat_tbl *fat)
++static s32 uc_init_fat(struct uc_init_params *param, struct fat_tbl *fat)
+ {
+ 	/* block bitmap which specify which addresses should be mapped into
+ 	 * the FAT table.
+--- a/drivers/net/ppv4/pp-hal/micro-controller/uc_dut.c
++++ b/drivers/net/ppv4/pp-hal/micro-controller/uc_dut.c
+@@ -50,7 +50,7 @@ static bool dut_enable = false;
+  * @param idx event id to send
+  * @param is_egr : egress (1) or ingress (0)
+  */
+-void uc_issue_soft_event_to_uc(u8 idx, bool is_egr)
++static void uc_issue_soft_event_to_uc(u8 idx, bool is_egr)
+ {
+ 	u64 addr;
+ 
+--- a/drivers/net/ppv4/pp-hal/micro-controller/uc_dut_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/micro-controller/uc_dut_debugfs.c
+@@ -28,6 +28,7 @@
+ #include "pp_debugfs_common.h"
+ #include "uc.h"
+ #include "uc_dut.h"
++#include "uc_internal.h"
+ 
+ #ifdef UC_DUT_ENABLE
+ /**
+@@ -51,7 +52,7 @@ static s32 dut_alloc_ddr_buff(u32 ddr_si
+  * @param cpu_mask cpus to show - 0x1 to 0xF
+  * @return None
+  */
+-void _dut_show_results(bool is_egr, u32 cpu_mask)
++static void _dut_show_results(bool is_egr, u32 cpu_mask)
+ {
+ 	struct dut_info info;
+ 	u8 i, stat;
+--- a/drivers/net/ppv4/pp-hal/micro-controller/uc_gpid_grouping.c
++++ b/drivers/net/ppv4/pp-hal/micro-controller/uc_gpid_grouping.c
+@@ -418,7 +418,7 @@ bool uc_is_whitelist_rule_exist(union in
+ 	return false;
+ }
+ 
+-bool rule_index_active(enum ing_wl_rule_type type, u32 idx)
++static bool rule_index_active(enum ing_wl_rule_type type, u32 idx)
+ {
+ 	struct rule_type_info *info;
+ 
+@@ -647,7 +647,7 @@ bool uc_ing_gpid_group_hash_bit_is_en(u3
+ 	return test_bit(ING_WL_RULE_TYPE_BITHASH, grp->rule_type_bmap_en);
+ }
+ 
+-u32 _uc_ing_calc_hits_offset(enum ing_wl_rule_type rule_type,
++static u32 _uc_ing_calc_hits_offset(enum ing_wl_rule_type rule_type,
+ 			     unsigned int rule_index)
+ {
+ 	struct rule_type_info *info;
+--- a/drivers/net/ppv4/pp-hal/micro-controller/uc_internal.h
++++ b/drivers/net/ppv4/pp-hal/micro-controller/uc_internal.h
+@@ -410,6 +410,9 @@ s32 uc_ing_host_mbox_cmd_stats(struct in
+  */
+ s32 uc_gpid_group_init(void);
+ 
++s32 uc_load_init(const char *name, struct uc_egr_init_params *egr,
++		 struct uc_cpu_params *cpu_params, u8 max_cpu, bool is_egr);
++
+ #ifdef CONFIG_DEBUG_FS
+ /**
+  * @brief uc debug init
+--- a/drivers/net/ppv4/pp-hal/modifier/modifier.h
++++ b/drivers/net/ppv4/pp-hal/modifier/modifier.h
+@@ -336,18 +336,18 @@ void mod_stats_reset(void);
+ /**
+  * @brief Get modifier recipe description
+  * @param rcp_idx recipe index
+- * @return const char*const recipe description string, for invalid
++ * @return const char* recipe description string, for invalid
+  *         indexes "invalid" string is returned
+  */
+-const char * const mod_rcp_to_str(u32 rcp_idx);
++const char *mod_rcp_to_str(u32 rcp_idx);
+ 
+ /**
+  * @brief Get modifier flag description
+  * @param flag flag index
+- * @return const char*const flag description string, for invalid
++ * @return const char* flag description string, for invalid
+  *         indexes "invalid" string is returned
+  */
+-const char * const mod_flag_to_str(u32 flag);
++const char *mod_flag_to_str(u32 flag);
+ 
+ /**
+  * @brief Module init function
+--- a/drivers/net/ppv4/pp-hal/modifier/modifier_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/modifier/modifier_debugfs.c
+@@ -44,7 +44,7 @@ struct pp_stw_mod_values {
+ 	u32 val[STW_MOD_FLDS_NUM];
+ };
+ 
+-s32 pp_stw_mod_get(struct pp_stw_mod_values *stw_mod_vals)
++static s32 pp_stw_mod_get(struct pp_stw_mod_values *stw_mod_vals)
+ {
+ 	struct pp_hw_stw_mod stw_hw;
+ 	u32 fld_idx;
+@@ -68,7 +68,7 @@ s32 pp_stw_mod_get(struct pp_stw_mod_val
+  * @param offset
+  * @return int
+  */
+-void __mod_stw_show(struct seq_file *f)
++static void __mod_stw_show(struct seq_file *f)
+ {
+ 	struct pp_stw_mod_values  mod_vals;
+ 	struct buf_fld_info      *fld;
+@@ -125,7 +125,7 @@ const char * const mod_eu_type_str[EU_MA
+ /**
+  * @brief Debugfs help show API
+  */
+-void mod_dbg_help_show(struct seq_file *f)
++static void mod_dbg_help_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "\n");
+ 	seq_puts(f, " +-------------------------------------------------------------+\n");
+@@ -147,7 +147,7 @@ PP_DEFINE_DEBUGFS(help_show, mod_dbg_hel
+ /**
+  * @brief Debugfs custom recipe help show API
+  */
+-void mod_custom_dbg_help_show(struct seq_file *f)
++static void mod_custom_dbg_help_show(struct seq_file *f)
+ {
+ 	u32 eu;
+ 
+@@ -171,7 +171,7 @@ PP_DEFINE_DEBUGFS(rcp_help_show, mod_cus
+ /**
+  * @brief Debugfs recipes description show API
+  */
+-void mod_dbg_recipes_show(struct seq_file *f)
++static void mod_dbg_recipes_show(struct seq_file *f)
+ {
+ 	u32 i, cnt;
+ 
+@@ -272,7 +272,7 @@ PP_DEFINE_DBGFS_ATT(rcp_verbose, NULL, m
+  * @return ssize_t On success, the number of bytes written is
+  *         returned, or negative value is returned on error
+  */
+-void mod_dbg_eu_cmd_set(char *cmd_buf, void *data)
++static void mod_dbg_eu_cmd_set(char *cmd_buf, void *data)
+ {
+ 	ssize_t ret;
+ 	char *str, *cmd_idx_str, word_str[9], prefix[3];
+@@ -384,7 +384,7 @@ static void __mod_rcp_eu_cmd_set_help(vo
+ /**
+  * @brief Set session's destination queue
+  */
+-void __mod_eu_cmd_set(char *args, void *data)
++static void __mod_eu_cmd_set(char *args, void *data)
+ {
+ 	substring_t substr[MAX_OPT_ARGS];
+ 	enum eu_cmd_set_opts opt;
+@@ -460,7 +460,7 @@ PP_DEFINE_DEBUGFS(eu_cmd_set, NULL, __mo
+ /**
+  * @brief Dump modifier stats
+  */
+-void mod_dbg_global_stats_show(struct seq_file *f)
++static void mod_dbg_global_stats_show(struct seq_file *f)
+ {
+ 	struct mod_stats stats;
+ 
+--- a/drivers/net/ppv4/pp-hal/modifier/modifier_recipes.c
++++ b/drivers/net/ppv4/pp-hal/modifier/modifier_recipes.c
+@@ -658,7 +658,7 @@ s32 mod_recipe_select(unsigned long mod_
+ 	return -EPROTONOSUPPORT;
+ }
+ 
+-const char * const mod_rcp_to_str(u32 rcp_idx)
++const char *mod_rcp_to_str(u32 rcp_idx)
+ {
+ 	if (rcp_idx == MOD_NO_RCP || rcp_idx == MOD_RCP_NOP)
+ 		return mod_rcp_str[MOD_RCPS_NUM];
+@@ -669,7 +669,7 @@ const char * const mod_rcp_to_str(u32 rc
+ 	return mod_rcp_str[rcp_idx];
+ }
+ 
+-const char * const mod_flag_to_str(u32 flag)
++const char *mod_flag_to_str(u32 flag)
+ {
+ 	if (unlikely(flag > MOD_FLAG_LAST)) {
+ 		pr_err("error: invalid flag id, %d\n", flag);
+@@ -2871,7 +2871,7 @@ static s32 mod_rcp_udp_tunn_set(s32 rcp_
+  * @param pkt_ip packet ip type
+  * @return s32 0 on success, error code otherwise
+  */
+-s32 mod_rcp_ip_translation_set(s32 rcp_idx, enum rcp_hdr_ip_type pkt_ip,
++static s32 mod_rcp_ip_translation_set(s32 rcp_idx, enum rcp_hdr_ip_type pkt_ip,
+ 			       bool pppoe_encap)
+ {
+ 	enum mod_eu_stw_mux_sel l3_off, l4_off, strip_off;
+--- a/drivers/net/ppv4/pp-hal/parser/parser_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/parser/parser_debugfs.c
+@@ -140,7 +140,7 @@ const char * const err_flag_str[PRSR_NUM
+ /**
+  * @brief Dump status word
+  */
+-void __prsr_stw_show(struct seq_file *f)
++static void __prsr_stw_show(struct seq_file *f)
+ {
+ 	struct buf_fld_info *fld;
+ 	struct prsr_hw_stw hw_stw;
+@@ -174,7 +174,7 @@ PP_DEFINE_DEBUGFS(stw_show, __prsr_stw_s
+ /**
+  * @brief Reset stw stickiness
+  */
+-void __prsr_stw_sticky_reset(struct seq_file *f)
++static void __prsr_stw_sticky_reset(struct seq_file *f)
+ {
+ 	prsr_stw_sticky_reset();
+ }
+@@ -184,7 +184,7 @@ PP_DEFINE_DEBUGFS(stw_sticky_reset, __pr
+ /**
+  * @brief Dump stats
+  */
+-void __prsr_stats_show(struct seq_file *f)
++static void __prsr_stats_show(struct seq_file *f)
+ {
+ 	struct prsr_stats st;
+ 	s32 ret;
+@@ -326,7 +326,7 @@ static void __prsr_global_cfg_help(void)
+ /**
+  * @brief Print the parser global configuration
+  */
+-void __prsr_global_cfg_show(struct seq_file *f)
++static void __prsr_global_cfg_show(struct seq_file *f)
+ {
+ 	enum prsr_proto_id dflt_id;
+ 	const struct proto_db_e *dflt_proto;
+@@ -389,7 +389,7 @@ void __prsr_global_cfg_show(struct seq_f
+  * @brief Change parser global configuration setting using debugfs
+  *        file
+  */
+-void __prsr_global_cfg_set(char *cmd_buf, void *data)
++static void __prsr_global_cfg_set(char *cmd_buf, void *data)
+ {
+ 	substring_t args[MAX_OPT_ARGS];
+ 	enum global_opts opt;
+@@ -485,7 +485,7 @@ PP_DEFINE_DEBUGFS(prsr_global_cfg, __prs
+ /**
+  * @brief Print all active protocols
+  */
+-void __prsr_protocols_show(struct seq_file *f)
++static void __prsr_protocols_show(struct seq_file *f)
+ {
+ 	const struct proto_db_e *proto;
+ 	char buf[256];
+@@ -544,7 +544,7 @@ static const match_table_t proto_del_tok
+ 	{ 0 },
+ };
+ 
+-void __prsr_dbg_proto_del_help(struct seq_file *f)
++static void __prsr_dbg_proto_del_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "idx=<protocol_number>\n");
+ }
+@@ -553,7 +553,7 @@ void __prsr_dbg_proto_del_help(struct se
+  * @brief Delete a protocol from the parser driver and hw
+  * @note the idx should be the internal id
+  */
+-void __prsr_dbg_proto_del(char *cmd_buf, void *data)
++static void __prsr_dbg_proto_del(char *cmd_buf, void *data)
+ {
+ 	substring_t args[MAX_OPT_ARGS];
+ 	enum proto_del_opts opt;
+@@ -586,7 +586,7 @@ PP_DEFINE_DEBUGFS(proto_del, __prsr_dbg_
+ /**
+  * @brief Print all tables status
+  */
+-void __prsr_tables_show(struct seq_file *f)
++static void __prsr_tables_show(struct seq_file *f)
+ {
+ 	struct table *tbl;
+ 	char buf[256];
+@@ -709,7 +709,7 @@ static const match_table_t l2_tokens = {
+ /**
+  * @brief Change layer 2 entry configuration
+  */
+-void __prsr_l2_set(char *cmd_buf, void *data)
++static void __prsr_l2_set(char *cmd_buf, void *data)
+ {
+ 	substring_t args[MAX_OPT_ARGS];
+ 	struct l2_entry hw_ent;
+@@ -784,7 +784,7 @@ void __prsr_l2_set(char *cmd_buf, void *
+ /**
+  * @brief Print all layer 2 entries from hw
+  */
+-void __prsr_l2_show(struct seq_file *f)
++static void __prsr_l2_show(struct seq_file *f)
+ {
+ 	struct pit_info pit;
+ 	s32 ret = 0;
+@@ -840,7 +840,7 @@ static const match_table_t last_ethtype_
+ /**
+  * @brief Change last ethertype entry configuration
+  */
+-void __prsr_last_ethertype_set(char *cmd_buf, void *data)
++static void __prsr_last_ethertype_set(char *cmd_buf, void *data)
+ {
+ 	struct last_ethertype_entry hw_ent;
+ 	enum last_ethtype_opt       opt;
+@@ -939,7 +939,7 @@ done:
+ /**
+  * @brief Print all last ethertype entries
+  */
+-void __prsr_last_ethertype_show(struct seq_file *f)
++static void __prsr_last_ethertype_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "\n");
+ 	__pr_last_ethertype_entries(f, 0, ~0, true, true);
+@@ -1003,7 +1003,7 @@ static const match_table_t imem_tokens =
+ /**
+  * @brief Change imem entry configuration
+  */
+-void __prsr_imem_set(char *cmd_buf, void *data)
++static void __prsr_imem_set(char *cmd_buf, void *data)
+ {
+ 	struct imem_entry hw_ent;
+ 	enum imem_opt     opt;
+@@ -1222,7 +1222,7 @@ done:
+ /**
+  * @brief Print all imem entries
+  */
+-void __prsr_imem_show(struct seq_file *f)
++static void __prsr_imem_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "\n");
+ 	__pr_imem_entries(f, 0, ~0, true, true);
+@@ -1249,7 +1249,7 @@ static const match_table_t np_sel_tokens
+ /**
+  * @brief Change np select table entry configuration
+  */
+-void __prsr_np_sel_set(char *cmd_buf, void *data)
++static void __prsr_np_sel_set(char *cmd_buf, void *data)
+ {
+ 	struct np_sel_entry hw_ent;
+ 	enum np_sel_opt     opt;
+@@ -1362,7 +1362,7 @@ done:
+ /**
+  * @brief Print all np select tables entries
+  */
+-void __prsr_np_sel_show(struct seq_file *f)
++static void __prsr_np_sel_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "\n");
+ 	__pr_np_sel_entries(f, 0, ~0, true, true);
+@@ -1389,7 +1389,7 @@ static const match_table_t skip_tokens =
+ /**
+  * @brief Change skip table entry configuration
+  */
+-void __prsr_skip_set(char *cmd_buf, void *data)
++static void __prsr_skip_set(char *cmd_buf, void *data)
+ {
+ 	struct skip_entry hw_ent;
+ 	enum skip_opt     opt;
+@@ -1487,7 +1487,7 @@ done:
+ /**
+  * @brief Print all skip table entries
+  */
+-void __prsr_skip_show(struct seq_file *f)
++static void __prsr_skip_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "\n");
+ 	__pr_skip_entries(f, 0, ~0, true, true);
+@@ -1516,7 +1516,7 @@ static const match_table_t merge_tokens
+ /**
+  * @brief Change merge table entry configuration
+  */
+-void __prsr_merge_set(char *cmd_buf, void *data)
++static void __prsr_merge_set(char *cmd_buf, void *data)
+ {
+ 	struct merge_entry hw_ent;
+ 	enum merge_opt     opt;
+@@ -1619,7 +1619,7 @@ done:
+ /**
+  * @brief Print all merge tables entries
+  */
+-void __prsr_merge_show(struct seq_file *f)
++static void __prsr_merge_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "\n");
+ 	__pr_merge_entries(f, 0, ~0, true, true);
+@@ -1650,7 +1650,7 @@ static const match_table_t pit_tokens =
+ /**
+  * @brief Change pit table entry configuration
+  */
+-void __prsr_pit_set(char *cmd_buf, void *data)
++static void __prsr_pit_set(char *cmd_buf, void *data)
+ {
+ 	struct pit_entry hw_ent;
+ 	enum pit_opt     opt;
+@@ -1766,7 +1766,7 @@ done:
+ /**
+  * @brief Print all pit table entries
+  */
+-void __prsr_pit_show(struct seq_file *f)
++static void __prsr_pit_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "\n");
+ 	__pr_pit_entries(f, 0, ~0, true, true);
+@@ -1815,7 +1815,7 @@ static const match_table_t ports_tokens
+ /**
+  * @brief Change port configuration
+  */
+-void __prsr_ports_set(char *cmd_buf, void *data)
++static void __prsr_ports_set(char *cmd_buf, void *data)
+ {
+ 	struct port_cfg_entry hw_ent;
+ 	enum ports_opt     opt;
+@@ -1919,7 +1919,7 @@ void __prsr_ports_set(char *cmd_buf, voi
+ /**
+  * @brief Print all ports configuration
+  */
+-void __prsr_ports_show(struct seq_file *f)
++static void __prsr_ports_show(struct seq_file *f)
+ {
+ 	struct port_cfg_entry cfg;
+ 	s32 ret = 0;
+@@ -2095,7 +2095,7 @@ s32 prsr_dbg_proto_del(enum prsr_proto_i
+ /**
+  * @brief Print tables configuration changes help
+  */
+-void __prsr_tables_help_show(struct seq_file *f)
++static void __prsr_tables_help_show(struct seq_file *f)
+ {
+ 	seq_puts(f, "Usage:");
+ 	seq_puts(f, "  echo idx=<index> param=<value> [param1]=<value>... > <table>\n\n");
+@@ -2329,7 +2329,7 @@ const char * const proto_info_str[PP_FV_
+ /**
+  * @brief Print last field vector created by parser
+  */
+-void __prsr_fv_raw_show(struct seq_file *f)
++static void __prsr_fv_raw_show(struct seq_file *f)
+ {
+ 	struct pp_fv fv, masked_fv;
+ 	u32 i;
+@@ -2371,7 +2371,7 @@ static s32 __prsr_last_fv_is_err(bool *i
+ /**
+  * @brief Print last field vector created by parser
+  */
+-void __prsr_fv_show(struct seq_file *f)
++static void __prsr_fv_show(struct seq_file *f)
+ {
+ 	struct pp_fv tmp_fv, fv;
+ 	enum pp_fv_proto_info ext_pinfo, int_pinfo;
+@@ -2448,7 +2448,7 @@ PP_DEFINE_DEBUGFS(fv_show, __prsr_fv_sho
+ /**
+  * @brief Print last packet flow in the tables
+  */
+-void __prsr_last_pkt_show(struct seq_file *f)
++static void __prsr_last_pkt_show(struct seq_file *f)
+ {
+ 	struct pkt_imem_flow flow;
+ 	struct table *tbl;
+--- a/drivers/net/ppv4/pp-hal/port-distributor/port_dist_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/port-distributor/port_dist_debugfs.c
+@@ -28,12 +28,12 @@
+ 
+ static struct dentry *dbgfs;
+ 
+-void rpb_tc_stat_show_help(struct seq_file *f)
++static void rpb_tc_stat_show_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<rpb port> <tc>\n");
+ }
+ 
+-void rpb_tc_stat_show(char *cmd_buf, void *data)
++static void rpb_tc_stat_show(char *cmd_buf, void *data)
+ {
+ 	struct pp_stats stat;
+ 	u16 rpb_port, tc;
+@@ -58,12 +58,12 @@ void rpb_tc_stat_show(char *cmd_buf, voi
+  */
+ PP_DEFINE_DEBUGFS(rpb_tc_stat, rpb_tc_stat_show_help, rpb_tc_stat_show);
+ 
+-void port_map_set_help(struct seq_file *f)
++static void port_map_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "<src port> <rpb port> <tc>\n");
+ }
+ 
+-void port_map_set(char *cmd_buf, void *data)
++static void port_map_set(char *cmd_buf, void *data)
+ {
+ 	struct port_dist_map map;
+ 
+@@ -125,7 +125,7 @@ PP_DEFINE_DBGFS_ATT(port_map_show, NULL,
+  *
+  * @return int 0 on success, non-zero value otherwise
+  */
+-void dbg_map_all_show(struct seq_file *f)
++static void dbg_map_all_show(struct seq_file *f)
+ {
+ 	u16 i;
+ 	struct port_dist_map map;
+@@ -190,7 +190,7 @@ PP_DEFINE_DEBUGFS(port_dist_global_stats
+  * @brief set default mapping values for all source ports
+  *
+  */
+-void dbg_default_map_set(struct seq_file *f)
++static void dbg_default_map_set(struct seq_file *f)
+ {
+ 	port_dist_default_set();
+ }
+@@ -201,7 +201,7 @@ PP_DEFINE_DEBUGFS(default_map_set, dbg_d
+  * @brief set default mapping values for all source ports
+  *
+  */
+-void dbg_reset_stat(struct seq_file *f)
++static void dbg_reset_stat(struct seq_file *f)
+ {
+ 	port_dist_reset_stat();
+ }
+--- a/drivers/net/ppv4/pp-hal/receive-packet-buffer/rpb.c
++++ b/drivers/net/ppv4/pp-hal/receive-packet-buffer/rpb.c
+@@ -633,7 +633,7 @@ static bool __rpb_profile_validate(const
+  * @param tc_cfg tc configuration buffer to store the configuration
+  * @return s32 0 on success, non-zero value otherwise
+  */
+-s32 rpb_tc_cfg_get(u32 port, u32 tc, struct rpb_tc_cfg *cfg)
++static s32 rpb_tc_cfg_get(u32 port, u32 tc, struct rpb_tc_cfg *cfg)
+ {
+ 	u32 ret;
+ 
+@@ -665,7 +665,7 @@ s32 rpb_tc_cfg_get(u32 port, u32 tc, str
+  * @param tc_cfg tc configuration
+  * @return s32 0 on success, non-zero value otherwise
+  */
+-s32 rpb_tc_cfg_set(u32 port, u32 tc, const struct rpb_tc_cfg *cfg)
++static s32 rpb_tc_cfg_set(u32 port, u32 tc, const struct rpb_tc_cfg *cfg)
+ {
+ 	u32 ret;
+ 
+--- a/drivers/net/ppv4/pp-hal/receive-packet-buffer/rpb_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/receive-packet-buffer/rpb_debugfs.c
+@@ -39,7 +39,7 @@ struct pp_stw_rpb_values {
+ 	u32 val[STW_RPB_FLDS_NUM];
+ };
+ 
+-s32 pp_stw_rpb_get(struct pp_stw_rpb_values *stw_rpb_vals)
++static s32 pp_stw_rpb_get(struct pp_stw_rpb_values *stw_rpb_vals)
+ {
+ 	struct pp_hw_stw_rpb stw_hw;
+ 	u32 fld_idx;
+@@ -71,7 +71,7 @@ s32 pp_stw_rpb_get(struct pp_stw_rpb_val
+  * @param offset
+  * @return int
+  */
+-void __rpb_cfg_show(struct seq_file *f)
++static void __rpb_cfg_show(struct seq_file *f)
+ {
+ 	struct rpb_profile_cfg cfg;
+ 	u32 dma_th, dma_to, port, tc, mem_sz, max_pending_pkts;
+@@ -228,7 +228,7 @@ PP_DEFINE_DEBUGFS(cfg_show, __rpb_cfg_sh
+  * @param offset
+  * @return int
+  */
+-void __rpb_stats_show(struct seq_file *f)
++static void __rpb_stats_show(struct seq_file *f)
+ {
+ 	struct rpb_hw_stats stats;
+ 	struct rpb_stats global_stats;
+@@ -352,7 +352,7 @@ PP_DEFINE_DEBUGFS(stats_show, __rpb_stat
+  * @param offset
+  * @return int
+  */
+-void __rpb_stw_show(struct seq_file *f)
++static void __rpb_stw_show(struct seq_file *f)
+ {
+ 	struct pp_stw_rpb_values    rpb_vals;
+ 	struct buf_fld_info        *fld;
+--- a/drivers/net/ppv4/pp-hal/rx-dma/rx_dma_debugfs.c
++++ b/drivers/net/ppv4/pp-hal/rx-dma/rx_dma_debugfs.c
+@@ -71,7 +71,7 @@ const char * const rx_dma_stats_str[] =
+ 	"Rx Dma Byte Counter"
+ };
+ 
+-s32 pp_stw_rx_dma_get(struct pp_stw_rx_dma_values *stw_rx_dma_vals)
++static s32 pp_stw_rx_dma_get(struct pp_stw_rx_dma_values *stw_rx_dma_vals)
+ {
+ 	struct pp_hw_stw_rx_dma stw_hw;
+ 	u32 fld_idx;
+@@ -93,7 +93,7 @@ s32 pp_stw_rx_dma_get(struct pp_stw_rx_d
+ /**
+  * @brief Dump status word
+  */
+-void __rx_dma_stw_show(struct seq_file *f)
++static void __rx_dma_stw_show(struct seq_file *f)
+ {
+ 	struct pp_stw_rx_dma_values rx_dma_vals;
+ 	struct buf_fld_info        *fld;
+@@ -144,7 +144,7 @@ PP_DEFINE_DEBUGFS(stw_show, __rx_dma_stw
+  *
+  * @return int 0 on success, non-zero value otherwise
+  */
+-void dbg_version_show(struct seq_file *f)
++static void dbg_version_show(struct seq_file *f)
+ {
+ 	u32 version;
+ 
+@@ -157,7 +157,7 @@ PP_DEFINE_DEBUGFS(version, dbg_version_s
+ /**
+  * @brief show stats
+  */
+-void dbg_stats_show(struct seq_file *f)
++static void dbg_stats_show(struct seq_file *f)
+ {
+ 	struct rx_dma_hw_stats stats;
+ 	u32 idx = 0;
+@@ -176,7 +176,7 @@ void dbg_stats_show(struct seq_file *f)
+ 
+ PP_DEFINE_DEBUGFS(stats_show, dbg_stats_show, NULL);
+ 
+-void _print_port_stats_hdr(struct seq_file *f, bool is_egr)
++static void _print_port_stats_hdr(struct seq_file *f, bool is_egr)
+ {
+ 	seq_puts(f, "+---------------------------+-------------------------+\n");
+ 	seq_printf(f, "|          %-2.sGRESS PORT     |    DROPPED BYTES         |\n"
+@@ -184,7 +184,7 @@ void _print_port_stats_hdr(struct seq_fi
+ 	seq_puts(f, "+---------------------------+-------------------------+\n");
+ }
+ 
+-s32 rx_dma_hw_ports_stats_show(struct seq_file *f, u32 port, bool is_egr)
++static s32 rx_dma_hw_ports_stats_show(struct seq_file *f, u32 port, bool is_egr)
+ {
+ 	u32 idx;
+ 	u64 bytes_cnt;
+@@ -219,7 +219,7 @@ s32 rx_dma_hw_ports_stats_show(struct se
+ /**
+  * @brief port show stats
+  */
+-void dbg_stats_port_show(struct seq_file *f)
++static void dbg_stats_port_show(struct seq_file *f)
+ {
+ 	rx_dma_hw_ports_stats_show(f, PP_MAX_PORT, true);
+ 	rx_dma_hw_ports_stats_show(f, PP_MAX_PORT, false);
+@@ -230,7 +230,7 @@ PP_DEFINE_DEBUGFS(stats_port_show, dbg_s
+ /**
+  * @brief show configuration
+  */
+-void dbg_conf_show(struct seq_file *f)
++static void dbg_conf_show(struct seq_file *f)
+ {
+ 	u32    idx;
+ 	struct pp_rx_dma_init_params cfg;
+@@ -278,12 +278,12 @@ static int dbg_port_show(void *data, u64
+ 
+ PP_DEFINE_DBGFS_ATT(dbg_port_show_fops, NULL, dbg_port_show);
+ 
+-void dbg_port_set_help(struct seq_file *f)
++static void dbg_port_set_help(struct seq_file *f)
+ {
+ 	seq_puts(f, "\"<port_id> <hr> <tr> <wr> <po> <mpi>\"\n");
+ }
+ 
+-void dbg_port_set(char *cmd_buf, void *data)
++static void dbg_port_set(char *cmd_buf, void *data)
+ {
+ 	struct rx_dma_port_cfg port_cfg;
+ 	u32 min_pkt_sz;
+@@ -309,7 +309,7 @@ PP_DEFINE_DEBUGFS(port_set, dbg_port_set
+ /**
+  * @brief fsqm memory allocation
+  */
+-void dbg_fsqm_alloc(struct seq_file *f)
++static void dbg_fsqm_alloc(struct seq_file *f)
+ {
+ 	u32 buff_idx;
+ 	s32 ret;
+@@ -392,7 +392,7 @@ PP_DEFINE_DEBUGFS(fsqm_alloc, dbg_fsqm_a
+ /**
+  * @brief fsqm free memory allocation
+  */
+-void dbg_fsqm_free(struct seq_file *f)
++static void dbg_fsqm_free(struct seq_file *f)
+ {
+ 	s32 ret;
+ 	struct fsqm_cfg cfg;
+@@ -467,7 +467,7 @@ static void __rxdma_cfg_help(void)
+ /**
+  * @brief Print the rxdma configuration
+  */
+-void __rxdma_cfg_show(struct seq_file *f)
++static void __rxdma_cfg_show(struct seq_file *f)
+ {
+ 	struct rx_dma_global_cfg cfg;
+ 
+@@ -490,7 +490,7 @@ void __rxdma_cfg_show(struct seq_file *f
+  * @brief Change rxdma configuration setting using debugfs
+  *        file
+  */
+-void __rxdma_cfg_set(char *cmd_buf, void *data)
++static void __rxdma_cfg_set(char *cmd_buf, void *data)
+ {
+ 	substring_t args[MAX_OPT_ARGS];
+ 	struct rx_dma_global_cfg cfg;
+--- a/drivers/net/ppv4/pp-hal/session-info/pp_si.c
++++ b/drivers/net/ppv4/pp-hal/session-info/pp_si.c
+@@ -86,7 +86,7 @@ static const char * const si_chck_flags_
+ 	"INVALID",
+ };
+ 
+-const char * const pp_si_fld2str(enum pp_si_fld fld)
++const char *pp_si_fld2str(enum pp_si_fld fld)
+ {
+ 	if (pp_si_field_id_is_valid(fld))
+ 		return si_flds[fld].name;
+@@ -177,7 +177,7 @@ static inline s32 __dsi_fld_set(struct p
+ 	return buf_fld_set(&dsi_flds[id], dsi->word, val);
+ }
+ 
+-const char * const pp_si_chck_flag_to_str(u32 flag)
++const char *pp_si_chck_flag_to_str(u32 flag)
+ {
+ 	if (unlikely(flag >= SI_CHCK_FLAGS_NUM)) {
+ 		pr_err("invalid si checker flag %d\n", flag);
+@@ -498,7 +498,7 @@ static s64 __SI_FLD_PKT_LEN_DIFF_TO_SI(s
+  * @param val value to test
+  * @return bool true in case 'val' is valid, false otherwise
+  */
+-bool __SI_FLD_PKT_LEN_DIFF_IS_VALID(s64 val)
++static bool __SI_FLD_PKT_LEN_DIFF_IS_VALID(s64 val)
+ {
+ 	if (((s32)S8_MIN <= (s32)val) && ((s32)val <= (s32)U8_MAX))
+ 		return true;
+@@ -859,7 +859,7 @@ static void __pp_si_tbm_decode(struct pp
+ /**
+  * @brief Decode SI UD region from hw SI buffer
+  */
+-void __pp_si_ud_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
++static void __pp_si_ud_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
+ {
+ 	const u8 *src = (const u8 *)hw_si + PP_SI_UD_OFFSET;
+ 
+@@ -875,7 +875,7 @@ void __pp_si_ud_decode(struct pp_si *si,
+ /**
+  * @brief Decode SI dpu region from hw SI buffer
+  */
+-void __pp_si_dpu_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
++static void __pp_si_dpu_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
+ {
+ 	u8 dpu_start = __si_fld_get(hw_si, SI_FLD_DPU_START);
+ 
+@@ -894,7 +894,7 @@ void __pp_si_dpu_decode(struct pp_si *si
+ /**
+  * @brief Decode SI sce region from hw SI buffer
+  */
+-void __pp_si_sce_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
++static void __pp_si_sce_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
+ {
+ 	u8 sce_start = __si_fld_get(hw_si, SI_FLD_SCE_START);
+ 
+@@ -922,7 +922,7 @@ void __pp_si_sce_decode(struct pp_si *si
+ /**
+  * @brief Decode SI bce region from hw SI buffer
+  */
+-void __pp_si_bce_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
++static void __pp_si_bce_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
+ {
+ 	const char *src;
+ 	u8 nat_sz;
+@@ -945,7 +945,7 @@ void __pp_si_bce_decode(struct pp_si *si
+ /**
+  * @brief Decode field vector from hw SI buffer
+  */
+-void __pp_si_fv_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
++static void __pp_si_fv_decode(struct pp_si *si, const struct pp_hw_si *hw_si)
+ {
+ 	si->fv_sz = __si_fld_get(hw_si, SI_FLD_FV_SZ);
+ 	__buf_swap(&si->fv, sizeof(si->fv),
+--- a/drivers/net/ppv4/pp-hal/session-info/pp_si.h
++++ b/drivers/net/ppv4/pp-hal/session-info/pp_si.h
+@@ -771,17 +771,17 @@ s32 pp_si_tbm_info_set(u16 *tbm, u16 n_t
+ /**
+  * @brief Get SI checker flag description
+  * @param flag the flag
+- * @return const char*const flag description, for invalid flag
++ * @return const char* flag description, for invalid flag
+  *         "invalid" string is returned
+  */
+-const char * const pp_si_chck_flag_to_str(u32 flag);
++const char *pp_si_chck_flag_to_str(u32 flag);
+ 
+ /**
+  * @brief converts si fields enum to str
+  * @param fld enum value
+  * @return enum string
+  */
+-const char * const pp_si_fld2str(enum pp_si_fld fld);
++const char *pp_si_fld2str(enum pp_si_fld fld);
+ 
+ /**
+  * @brief converts si fields str to enum
+--- a/drivers/net/ppv4/pp-tools/logger/pp_logger_debugfs.c
++++ b/drivers/net/ppv4/pp-tools/logger/pp_logger_debugfs.c
+@@ -22,7 +22,7 @@ static struct dentry *dbgfs;
+  * @brief Debugfs status attribute show API, print log level and
+  *        components status (enable/disable)
+  */
+-void __logger_status_show(struct seq_file *f)
++static void __logger_status_show(struct seq_file *f)
+ {
+ 	enum log_level l;
+ 	u32 en[LOGGER_COMP_NUM] = { 0 };
+--- a/include/net/mcast_helper_api.h
++++ b/include/net/mcast_helper_api.h
+@@ -91,6 +91,9 @@ extern void mcast_helper_register_module
+ 	unsigned int flags		/* Flag - MCH_F_* */
+ );
+ 
++int mcast_helper_invoke_callback(unsigned int grpidx, struct net_device *dev,
++				 void *mc_stream, unsigned int flag);
++
+ #if IS_ENABLED(CONFIG_BRIDGE_IGMP_SNOOPING) && IS_ENABLED(CONFIG_MCAST_HELPER)
+ static inline int mcast_helper_get_skb_gid(struct sk_buff *skb)
+ {
+--- a/include/net/ppa/ppa_drv_wrapper.h
++++ b/include/net/ppa/ppa_drv_wrapper.h
+@@ -38,6 +38,9 @@ extern uint32_t ppa_drv_is_ipv6_enabled(
+ extern uint32_t ppa_drv_set_mib_mode(PPA_MIB_MODE_ENABLE *cfg, uint32_t);
+ extern uint32_t ppa_drv_get_mib_mode(PPA_MIB_MODE_ENABLE *cfg);
+ #endif
++#if defined(RTP_SAMPLING_ENABLE) && RTP_SAMPLING_ENABLE
++extern uint32_t ppa_drv_set_wan_mc_rtp(PPA_MC_INFO *entry);
++#endif
+ extern uint32_t ppa_drv_add_bridging_entry(PPA_BR_MAC_INFO *entry, uint32_t flag);
+ extern uint32_t ppa_drv_del_bridging_entry(PPA_BR_MAC_INFO *entry, uint32_t flag);
+ extern uint32_t ppa_drv_get_ports_mib(PPA_PORT_MIB *mib, uint32_t flag);
+@@ -56,6 +59,10 @@ extern int ppa_drv_get_dslwan_qid_with_v
+ extern int ppa_drv_get_netif_qid_with_pkt(struct sk_buff *skb, void *arg, int is_atm_vcc);
+ extern int ppa_drv_ppe_clk_change(unsigned int arg, unsigned int flags);
+ extern int ppa_drv_ppe_pwm_change(unsigned int arg, unsigned int flags);   /*  arg - parameter, flags - 1: clock gating on/off, 2: power gating on/off*/
++extern int32_t ppa_hook_set_lan_seperate_flag(uint32_t flag);
++extern int32_t ppa_hook_get_lan_seperate_flag(uint32_t flag);
++extern uint32_t ppa_hook_set_wan_seperate_flag(uint32_t flag);
++extern uint32_t ppa_hook_get_wan_seperate_flag(uint32_t flag);
+ struct ppa_debugfs_files {
+ 	const char *name;
+ 	umode_t perm;
+--- a/include/net/ppa/ppa_stack_al.h
++++ b/include/net/ppa/ppa_stack_al.h
+@@ -1056,6 +1056,7 @@ uint16_t ppa_get_pkt_protocol(PPA_BUF *b
+ 	\note
+  */
+ uint8_t ppa_get_pkt_ip_tos(PPA_BUF *buf);
++uint8_t ppa_get_pkt_ip_ttl(PPA_BUF *buf);
+ /*! \brief Returns source IP address of the packet.
+ 	\param[in] buf Pointer to the Packet buffer.
+ 	\param[in] pointer to the he Source IP address of the packet.
+@@ -1258,6 +1259,7 @@ uint32_t ppa_check_is_pppoe_netif (PPA_N
+ 	\note This API may not implemented on older PPA version.
+  */
+ int32_t ppa_pppoe_get_dst_mac(PPA_NETIF *netif , uint8_t mac[PPA_ETH_ALEN]);
++int32_t ppa_pppol2tp_get_dst_mac(PPA_NETIF *netif, uint8_t *mac);
+ int32_t ppa_pppol2tp_get_base_netif (PPA_NETIF *netif, PPA_IFNAME pppol2tp_eth_ifname[PPA_IF_NAME_SIZE]);
+ int32_t ppa_pppol2tp_get_src_addr(PPA_NETIF *netif, uint32_t *outer_srcip);
+ int32_t ppa_pppol2tp_get_dst_addr(PPA_NETIF *netif, uint32_t *outer_dstip);
+@@ -2037,6 +2039,8 @@ void ppa_hrt_start(PPA_HRT *p_timer, int
+ 	\note
+  */
+ uint64_t ppa_hrt_forward(PPA_HRT *p_timer, int32_t polling_time);
++void ppa_hrt_stop(PPA_HRT *p_timer);
++void ppa_hrt_restart(PPA_HRT *p_timer);
+ /*! \brief This function adds or installs a timer with the specified timer interval.
+ 	\return The function returns the following value: \n
+ 	- Current time in 10 milliseconds resolution.
+@@ -2391,6 +2395,31 @@ struct dst_entry *ppa_ip6_route_output(s
+ 		const struct sock *sk,
+ 		struct flowi6 *fl6);
+ #endif
++int32_t ppa_bypass_lro(PPA_BUF *ppa_buf);
++uint64_t ppa_nfct_counter(PPA_SESSION *ct);
++bool ppa_is_netif_wifi(PPA_NETIF *net_if);
++#if IS_ENABLED(CONFIG_IPV6)
++int ppa_get_ipv6_tnl_iph(struct ipv6hdr *ip6h, struct net_device *dev,
++		uint16_t dataLen);
++bool ppa_is_mape_mesh_session(uint32_t dest_ip, struct net_device *dev);
++#endif
++u32 ppa_hash_conntrack_raw(const struct nf_conntrack_tuple *tuple,
++		const struct net *net);
++void ppa_nf_ct_refresh_acct(struct nf_conn *ct,
++		enum ip_conntrack_info ctinfo,
++		unsigned long extra_jiffies,
++		unsigned long bytes,
++		unsigned int pkts);
++int ppa_api_register_hooks(void);
++void ppa_api_unregister_hooks(void);
++#if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH) || IS_ENABLED(CONFIG_PPA_UDP_LITEPATH)
++int32_t ppa_sw_litepath_local_deliver(struct sk_buff *skb);
++#endif
++#ifdef CONFIG_RFS_ACCEL
++struct rps_dev_flow;
++int ppa_get_rps_cpu(struct net_device *dev, struct sk_buff *skb,
++		struct rps_dev_flow **rflowp);
++#endif
+ #endif /* __KERNEL__*/
+ /* @} */
+ #endif /* __PPA_STACK_AL_H__ */
+--- a/include/net/qos_mgr/qos_mgr_common.h
++++ b/include/net/qos_mgr/qos_mgr_common.h
+@@ -2,7 +2,7 @@
+ /* Copyright (C) 2019~2020 Intel Corporation.
+  */
+ #ifndef __QOS_MGR_COMMON_H_
+-#define __QOS_MGR_COMMON_H
++#define __QOS_MGR_COMMON_H_
+ /*! \file qos_mgr_common.h
+   \brief This file contains: QOS Manager Commonly used Structure Definitions
+   and helper MACROs

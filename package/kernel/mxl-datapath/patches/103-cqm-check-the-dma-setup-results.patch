@@ -1,0 +1,33 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: datapath: cqm: check the DMA channel and descriptor setup results
+
+dma_request_chan() returns an ERR_PTR and dmaengine_prep_slave_single()
+returns NULL on failure. The code tested the first for NULL and the
+second for a negative value, so neither error path could run.
+
+Vendor issue K8.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/datapath/cqm/lgm/cqm.c
++++ b/drivers/net/datapath/cqm/lgm/cqm.c
+@@ -9391,7 +9391,7 @@ static struct dma_chan *setup_DMA_channe
+ 	snprintf(name, DMA_CH_STR_LEN, "%sC%d", engine, ch);
+ 
+ 	pch = dma_request_chan(cqm_ctrl->dev, name);
+-	if (!pch) {
++	if (IS_ERR(pch)) {
+ 		dev_err(cqm_ctrl->dev, "%s failed to open chan for %s\r\n",
+ 			__func__, name);
+ 		return NULL;
+@@ -9400,8 +9400,8 @@ static struct dma_chan *setup_DMA_channe
+ 	/* For DMA version greater than DMA_VER22, the last two parameters
+ 	 * of dmaengine_prep_slave_single are ignored.
+ 	 */
+-	if ((dmaengine_prep_slave_single(pch, desc_base, desc_num,
+-					 DMA_DEV_TO_MEM, 0)) < 0) {
++	if (!dmaengine_prep_slave_single(pch, desc_base, desc_num,
++					 DMA_DEV_TO_MEM, 0)) {
+ 		dev_err(cqm_ctrl->dev, "%s failed to setup chan desc for %s\r\n",
+ 			__func__, name);
+ 		return NULL;

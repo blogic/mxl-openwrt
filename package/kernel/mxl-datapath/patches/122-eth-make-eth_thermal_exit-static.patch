@@ -1,0 +1,21 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] eth: make eth_thermal_exit() static
+
+With CONFIG_MXL_ETH_THERMAL the driver defines eth_thermal_exit() as a
+global function without a prototype, and the build stops with
+-Werror=missing-prototypes. The function has one caller in the same
+file, and the variant for a build without the option is static.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/ethernet/mxl/mxl_eth_drv.c
++++ b/drivers/net/ethernet/mxl/mxl_eth_drv.c
+@@ -1611,7 +1611,7 @@ static int eth_thermal_init(struct devic
+ 	return 0;
+ }
+ 
+-void eth_thermal_exit(struct eth_hw *hw)
++static void eth_thermal_exit(struct eth_hw *hw)
+ {
+ 	int i;
+ 	struct eth_priv *priv;
