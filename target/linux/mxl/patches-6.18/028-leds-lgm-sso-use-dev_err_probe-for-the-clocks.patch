@@ -1,0 +1,26 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] leds: lgm-sso: use dev_err_probe() for the clocks
+
+The clock provider of the SSO may probe after the LED driver.
+devm_clk_bulk_get() then returns -EPROBE_DEFER, and the driver logs
+"Getting clocks failed!" as an error on each boot, although the next
+probe succeeds. Use dev_err_probe(), which records the deferral
+reason without an error message.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/leds/blink/leds-lgm-sso.c
++++ b/drivers/leds/blink/leds-lgm-sso.c
+@@ -793,10 +793,8 @@ static int intel_sso_led_probe(struct pl
+ 	priv->clocks[1].id = "fpid";
+ 
+ 	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(priv->clocks), priv->clocks);
+-	if (ret) {
+-		dev_err(dev, "Getting clocks failed!\n");
+-		return ret;
+-	}
++	if (ret)
++		return dev_err_probe(dev, ret, "Getting clocks failed!\n");
+ 
+ 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(priv->clocks), priv->clocks);
+ 	if (ret) {
