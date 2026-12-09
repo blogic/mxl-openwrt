@@ -1,0 +1,51 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] dpl: fix the missing-prototypes warnings
+
+Kernel 6.18 builds with -Wmissing-prototypes, which is an error with
+CONFIG_WERROR.
+
+_dpl_to_pp_fields() and __dpl_set_action_set() are used in one file
+each: make them static.
+
+dpl_protect() and dpl_unprotect() have no caller and no declaration.
+Declare them in dpl_lgm_internal.h, so that the module keeps all vendor
+functions.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/dpl_lgm.c
++++ b/dpl_lgm.c
+@@ -414,8 +414,8 @@ static void restrict_dflt_queues_bw_limi
+ 	}
+ }
+ 
+-int _dpl_to_pp_fields(struct dpl_whitelist_field *dpl_fields,
+-				struct pp_whitelist_field *pp_fields, u32 cnt)
++static int _dpl_to_pp_fields(struct dpl_whitelist_field *dpl_fields,
++			     struct pp_whitelist_field *pp_fields, u32 cnt)
+ {
+ 	u32 i;
+ 	struct dpl_whitelist_field *dpl_field;
+--- a/dpl_lgm_debugfs.c
++++ b/dpl_lgm_debugfs.c
+@@ -90,7 +90,7 @@ static int __dbg_set_action_set_rd(struc
+ /**
+  * @brief configure action
+  */
+-void __dpl_set_action_set(char *args, void *data)
++static void __dpl_set_action_set(char *args, void *data)
+ {
+ 	substring_t substr[32];
+ 	enum set_action_opts opt;
+--- a/dpl_lgm_internal.h
++++ b/dpl_lgm_internal.h
+@@ -204,6 +204,9 @@ void dpl_retrieve_cpu_info(struct dpl_cp
+  */
+ void dpl_protected_devs_dump(void);
+ 
++int dpl_protect(void);
++int dpl_unprotect(void);
++
+ /**
+  * @brief Add new white list rule to prioritize important packets
+  *        over regular packets on the host path

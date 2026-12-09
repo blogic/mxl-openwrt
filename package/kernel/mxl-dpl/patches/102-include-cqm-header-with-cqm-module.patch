@@ -1,0 +1,35 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] dpl: include the CQM header where the CQM is a module
+
+dpl_lgm.c tests CONFIG_MXL_CBM with #ifdef to choose between
+net/mxl_cbm_api.h and net/intel_cbm_api.h. The CQM is a module on this
+target, so only CONFIG_MXL_CBM_MODULE is defined and the file asks for
+the Intel header, which does not exist. Use IS_ENABLED().
+
+dpl_lgm_debugfs.c uses CQM_MAX_CPU and includes no header that defines
+it. In the vendor kernel linux/skbuff.h includes net/mxl_cbm_api.h; the
+6.18 kernel of this target does not. Include the header in the file.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/dpl_lgm.c
++++ b/dpl_lgm.c
+@@ -30,7 +30,7 @@
+ #include <linux/if_ether.h>
+ #include <linux/in.h>
+ #include <linux/netdevice.h>
+-#ifdef CONFIG_MXL_CBM
++#if IS_ENABLED(CONFIG_MXL_CBM)
+ #include <net/mxl_cbm_api.h>
+ #else
+ #include <net/intel_cbm_api.h>
+--- a/dpl_lgm_debugfs.c
++++ b/dpl_lgm_debugfs.c
+@@ -25,6 +25,7 @@
+ #include <linux/parser.h>
+ #include <linux/pp_api.h>
+ #include <linux/dpl.h>
++#include <net/mxl_cbm_api.h>
+ #include "dpl_lgm_internal.h"
+ #include "dpl_monitor.h"
+ 

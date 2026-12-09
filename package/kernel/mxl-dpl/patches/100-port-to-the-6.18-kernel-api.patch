@@ -1,0 +1,18 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] dpl: port to the 6.18 kernel API
+
+del_timer_sync() is timer_delete_sync().
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/dpl_monitor.c
++++ b/dpl_monitor.c
+@@ -426,7 +426,7 @@ static void mon_timer_del(void)
+ {
+ 	pr_debug("delete the timer\n");
+ 
+-	del_timer_sync(&db->timer);
++	timer_delete_sync(&db->timer);
+ }
+ 
+ void dpl_mon_param_dump(struct dpl_monitor_param *param)
