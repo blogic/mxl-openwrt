@@ -1,0 +1,24 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] cfg80211: declare the vendor exports in cfg80211.h
+
+cfg80211_get_cfg80211_wq(), get_cfg80211_regdom() and
+cfg80211_get_scan_expire_time() are vendor exports without a
+prototype. Linux 6.18 builds with -Wmissing-prototypes and
+CONFIG_WERROR.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -9472,6 +9472,11 @@ static inline int cfg80211_ml_chan_switc
+                                         notify_flag);
+ }
+ 
++struct workqueue_struct *cfg80211_get_cfg80211_wq(void);
++
++const struct ieee80211_regdomain *get_cfg80211_regdom(void);
++
+ void cfg80211_set_scan_expire_time(struct wiphy *wiphy, unsigned long time);
++u32 cfg80211_get_scan_expire_time(struct wiphy *wiphy);
+ 
+ #endif /* __NET_CFG80211_H */

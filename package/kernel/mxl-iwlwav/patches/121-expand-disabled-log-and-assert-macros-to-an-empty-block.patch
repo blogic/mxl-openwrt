@@ -1,0 +1,50 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iwlwav: expand disabled log and assert macros to an empty block
+
+A log macro above the build log level and MTLK_ASSERT() without
+CPTCFG_IWLWAV_DEBUG expand to nothing, which leaves "if (x) ;" at 30
+places. Linux 6.18 builds with -Wempty-body and the driver with
+-Werror. Expand them to "do { } while (0)".
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/logprep.pl
++++ b/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/logprep.pl
+@@ -216,7 +216,7 @@ sub generate_code
+ 
+   my $header = <<END_OF_HEADER;
+ #if (IWLWAV_RTLOG_MAX_DLEVEL < $log_level)
+-#define $macro_name\_$macro_suffix(fmt$macro_params_list)
++#define $macro_name\_$macro_suffix(fmt$macro_params_list) do { } while (0)
+ #else
+ 
+ __MTLK_FLOG void
+@@ -313,7 +313,7 @@ sub generate_code_signal
+ 
+   my $header = <<END_OF_HEADER;
+ #if (IWLWAV_RTLOG_MAX_DLEVEL < $log_level)
+-#define $macro_name($macro_params_list)
++#define $macro_name($macro_params_list) do { } while (0)
+ #else
+ 
+ __MTLK_FLOG void
+@@ -410,7 +410,7 @@ sub generate_code_capwap
+ 
+   my $header = <<END_OF_HEADER;
+ #if (IWLWAV_RTLOG_MAX_DLEVEL < $log_level)
+-#define $macro_name($macro_params_list)
++#define $macro_name($macro_params_list) do { } while (0)
+ #else
+ 
+ __MTLK_FLOG void
+--- a/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/mtlk_assert.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/mtlk_assert.h
+@@ -46,7 +46,7 @@ void __MTLK_IFUNC __mtlk_assert(mtlk_sli
+   } while (0)
+ 
+ #else
+-#define __MTLK_ASSERT(expr, slid)
++#define __MTLK_ASSERT(expr, slid) do { } while (0)
+ #endif
+ 
+ #define ASSERT(expr)      __MTLK_ASSERT(expr, MTLK_SLID)

@@ -1,0 +1,151 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] cfg80211: port to the 6.18 kernel API
+
+- asm/unaligned.h is linux/unaligned.h.
+- del_timer_sync() is timer_delete_sync(), from_timer() is
+  timer_container_of().
+- debugfs_rename() is debugfs_change_name().
+- The feature flag NETIF_F_NETNS_LOCAL is the net_device member
+  netns_immutable.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/linux/ieee80211.h
++++ b/include/linux/ieee80211.h
+@@ -20,7 +20,7 @@
+ #include <linux/etherdevice.h>
+ #include <linux/bitfield.h>
+ #include <asm/byteorder.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ /*
+  * DS bit usage
+--- a/include/net/ieee80211_radiotap.h
++++ b/include/net/ieee80211_radiotap.h
+@@ -18,7 +18,7 @@
+ #define __RADIOTAP_H
+ 
+ #include <linux/kernel.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ /**
+  * struct ieee80211_radiotap_header - base radiotap header
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -150,9 +150,7 @@ int cfg80211_dev_rename(struct cfg80211_
+ 		return result;
+ 
+ 	if (!IS_ERR_OR_NULL(rdev->wiphy.debugfsdir))
+-		debugfs_rename(rdev->wiphy.debugfsdir->d_parent,
+-			       rdev->wiphy.debugfsdir,
+-			       rdev->wiphy.debugfsdir->d_parent, newname);
++		debugfs_change_name(rdev->wiphy.debugfsdir, "%s", newname);
+ 
+ 	nl80211_notify_wiphy(rdev, NL80211_CMD_NEW_WIPHY);
+ 
+@@ -171,11 +169,11 @@ int cfg80211_switch_netns(struct cfg8021
+ 	list_for_each_entry(wdev, &rdev->wiphy.wdev_list, list) {
+ 		if (!wdev->netdev)
+ 			continue;
+-		wdev->netdev->features &= ~NETIF_F_NETNS_LOCAL;
++		wdev->netdev->netns_immutable = false;
+ 		err = dev_change_net_namespace(wdev->netdev, net, "wlan%d");
+ 		if (err)
+ 			break;
+-		wdev->netdev->features |= NETIF_F_NETNS_LOCAL;
++		wdev->netdev->netns_immutable = true;
+ 	}
+ 
+ 	if (err) {
+@@ -187,11 +185,11 @@ int cfg80211_switch_netns(struct cfg8021
+ 						     list) {
+ 			if (!wdev->netdev)
+ 				continue;
+-			wdev->netdev->features &= ~NETIF_F_NETNS_LOCAL;
++			wdev->netdev->netns_immutable = false;
+ 			err = dev_change_net_namespace(wdev->netdev, net,
+ 							"wlan%d");
+ 			WARN_ON(err);
+-			wdev->netdev->features |= NETIF_F_NETNS_LOCAL;
++			wdev->netdev->netns_immutable = true;
+ 		}
+ 
+ 		return err;
+@@ -1553,7 +1551,7 @@ static int cfg80211_netdev_notifier_call
+ 		SET_NETDEV_DEVTYPE(dev, &wiphy_type);
+ 		wdev->netdev = dev;
+ 		/* can only change netns with wiphy */
+-		dev->features |= NETIF_F_NETNS_LOCAL;
++		dev->netns_immutable = true;
+ 
+ 		cfg80211_init_wdev(wdev);
+ 		break;
+@@ -1737,7 +1735,7 @@ EXPORT_SYMBOL_GPL(wiphy_work_flush);
+ 
+ void wiphy_delayed_work_timer(struct timer_list *t)
+ {
+-	struct wiphy_delayed_work *dwork = from_timer(dwork, t, timer);
++	struct wiphy_delayed_work *dwork = timer_container_of(dwork, t, timer);
+ 
+ 	wiphy_work_queue(dwork->wiphy, &dwork->work);
+ }
+@@ -1748,7 +1746,7 @@ void wiphy_delayed_work_queue(struct wip
+ 			      unsigned long delay)
+ {
+ 	if (!delay) {
+-		del_timer(&dwork->timer);
++		timer_delete(&dwork->timer);
+ 		wiphy_work_queue(wiphy, &dwork->work);
+ 		return;
+ 	}
+@@ -1763,7 +1761,7 @@ void wiphy_delayed_work_cancel(struct wi
+ {
+ 	lockdep_assert_held(&wiphy->mtx);
+ 
+-	del_timer_sync(&dwork->timer);
++	timer_delete_sync(&dwork->timer);
+ 	wiphy_work_cancel(wiphy, &dwork->work);
+ }
+ EXPORT_SYMBOL_GPL(wiphy_delayed_work_cancel);
+@@ -1773,7 +1771,7 @@ void wiphy_delayed_work_flush(struct wip
+ {
+ 	lockdep_assert_held(&wiphy->mtx);
+ 
+-	del_timer_sync(&dwork->timer);
++	timer_delete_sync(&dwork->timer);
+ 	wiphy_work_flush(wiphy, &dwork->work);
+ }
+ EXPORT_SYMBOL_GPL(wiphy_delayed_work_flush);
+--- a/net/wireless/lib80211.c
++++ b/net/wireless/lib80211.c
+@@ -66,7 +66,7 @@ void lib80211_crypt_info_free(struct lib
+ 	int i;
+ 
+         lib80211_crypt_quiescing(info);
+-        del_timer_sync(&info->crypt_deinit_timer);
++        timer_delete_sync(&info->crypt_deinit_timer);
+         lib80211_crypt_deinit_entries(info, 1);
+ 
+         for (i = 0; i < NUM_WEP_KEYS; i++) {
+@@ -117,7 +117,7 @@ static void lib80211_crypt_quiescing(str
+ 
+ static void lib80211_crypt_deinit_handler(struct timer_list *t)
+ {
+-	struct lib80211_crypt_info *info = from_timer(info, t,
++	struct lib80211_crypt_info *info = timer_container_of(info, t,
+ 						      crypt_deinit_timer);
+ 	unsigned long flags;
+ 
+--- a/net/wireless/radiotap.c
++++ b/net/wireless/radiotap.c
+@@ -18,7 +18,7 @@
+ #include <linux/export.h>
+ #include <net/cfg80211.h>
+ #include <net/ieee80211_radiotap.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ /* function prototypes and related defs are in include/net/cfg80211.h */
+ 

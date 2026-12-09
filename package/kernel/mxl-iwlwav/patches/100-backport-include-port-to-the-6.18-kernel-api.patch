@@ -1,0 +1,124 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] backport-include: port to the 6.18 kernel API
+
+Remove three shims that clash with Linux 6.18:
+
+- linux/timer.h defines timer_setup() and from_timer() when the kernel
+  has no from_timer(). 6.18 renamed it to timer_container_of().
+- asm/unaligned.h includes the kernel header of that name, which moved
+  to linux/unaligned.h.
+- linux/net.h maps SOCKWQ_ASYNC_* to SOCK_ASYNC_* names when they are
+  no macros. In 6.18 they are enumerators.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/backport-include/asm/unaligned.h
++++ /dev/null
+@@ -1,17 +0,0 @@
+-#ifndef __BACKPORT_ASM_GENERIC_UNALIGNED_H
+-#define __BACKPORT_ASM_GENERIC_UNALIGNED_H
+-#include_next <asm/unaligned.h>
+-
+-#if LINUX_VERSION_IS_LESS(5,7,0)
+-static inline u32 __get_unaligned_be24(const u8 *p)
+-{
+-	return p[0] << 16 | p[1] << 8 | p[2];
+-}
+-
+-static inline u32 get_unaligned_be24(const void *p)
+-{
+-	return __get_unaligned_be24(p);
+-}
+-#endif /* < 5.7 */
+-
+-#endif /* __BACKPORT_ASM_GENERIC_UNALIGNED_H */
+--- a/backport-include/linux/net.h
++++ /dev/null
+@@ -1,14 +0,0 @@
+-#ifndef __BACKPORT_LINUX_NET_H
+-#define __BACKPORT_LINUX_NET_H
+-#include_next <linux/net.h>
+-#include <linux/static_key.h>
+-
+-
+-#ifndef SOCKWQ_ASYNC_NOSPACE
+-#define SOCKWQ_ASYNC_NOSPACE   SOCK_ASYNC_NOSPACE
+-#endif
+-#ifndef SOCKWQ_ASYNC_WAITDATA
+-#define SOCKWQ_ASYNC_WAITDATA   SOCK_ASYNC_WAITDATA
+-#endif
+-
+-#endif /* __BACKPORT_LINUX_NET_H */
+--- a/backport-include/linux/timer.h
++++ /dev/null
+@@ -1,70 +0,0 @@
+-#ifndef _BACKPORT_TIMER_H
+-#define _BACKPORT_TIMER_H
+-
+-#include_next <linux/timer.h>
+-
+-#ifndef setup_deferrable_timer
+-/*
+- * The TIMER_DEFERRABLE flag has not been around since 3.0 so
+- * two different backports are needed here.
+- */
+-#ifdef TIMER_DEFERRABLE
+-#define setup_deferrable_timer(timer, fn, data)                         \
+-        __setup_timer((timer), (fn), (data), TIMER_DEFERRABLE)
+-#else
+-static inline void setup_deferrable_timer_key(struct timer_list *timer,
+-					      const char *name,
+-					      struct lock_class_key *key,
+-					      void (*func)(unsigned long),
+-					      unsigned long data)
+-{
+-	timer->function = func;
+-	timer->data = data;
+-	init_timer_deferrable_key(timer, name, key);
+-}
+-#define setup_deferrable_timer(timer, fn, data)				\
+-	do {								\
+-		static struct lock_class_key __key;			\
+-		setup_deferrable_timer_key((timer), #timer, &__key,	\
+-					   (fn), (data));		\
+-	} while (0)
+-#endif
+-#endif
+-
+-#ifndef TIMER_DEFERRABLE
+-#define TIMER_DEFERRABLE	1
+-#endif
+-
+-#ifndef from_timer
+-#define TIMER_DATA_TYPE          unsigned long
+-#define TIMER_FUNC_TYPE          void (*)(TIMER_DATA_TYPE)
+-
+-static inline void timer_setup(struct timer_list *timer,
+-			       void (*callback) (struct timer_list *),
+-			       unsigned int flags)
+-{
+-#ifdef __setup_timer
+-	__setup_timer(timer, (TIMER_FUNC_TYPE) callback,
+-		      (TIMER_DATA_TYPE) timer, flags);
+-#else
+-	if (flags & TIMER_DEFERRABLE)
+-		setup_deferrable_timer(timer, (TIMER_FUNC_TYPE) callback,
+-				       (TIMER_DATA_TYPE) timer);
+-	else
+-		setup_timer(timer, (TIMER_FUNC_TYPE) callback,
+-			    (TIMER_DATA_TYPE) timer);
+-#endif
+-}
+-
+-#define from_timer(var, callback_timer, timer_fieldname) \
+-	container_of(callback_timer, typeof(*var), timer_fieldname)
+-#endif
+-
+-#if LINUX_VERSION_IS_LESS(4,15,0)
+-#undef DEFINE_TIMER
+-#define DEFINE_TIMER(_name, _function)				\
+-	struct timer_list _name =				\
+-		__TIMER_INITIALIZER(_function, 0, 0, 0)
+-#endif
+-
+-#endif /* _BACKPORT_TIMER_H */

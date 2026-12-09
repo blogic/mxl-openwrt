@@ -1,0 +1,919 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iwlwav: mtlk: give every global function a prototype
+
+Linux 6.18 builds with -Wmissing-prototypes and the driver with
+-Werror; 148 functions of mtlk.ko had no prototype in scope, five of
+them only with CONFIG_THERMAL or CPTCFG_IWLWAV_DC_DP_LIB_SUPPORT.
+
+- 74 functions have no user outside their file: static.
+  wave_rtlog_packet_is_csi() has its one user under
+  MTLK_USE_DIRECTCONNECT_DP_API and gets the same condition.
+- 48 functions have a prototype in a header that the defining file did
+  not include: include it (mtlk_df.h, mtlk_df_priv.h, mtlk_dfg.h,
+  mtlk_hs20_api.h, hw_mmb_priv.h, mtlk_ccr_common.h, mtlk_gpl_helper.h,
+  ieee80211_crc32.h, wave_thermal.h, dataex.h).
+- 20 functions are used from other files through local declarations
+  there: add the prototype to the header of the defining file.
+- 5 functions have no user at all (mtlk_hw_load_file_by_hw(),
+  mtlk_hw_unload_file_by_hw(), mtlk_hw_get_eeprom(),
+  mtlk_df_user_dfuser_from_skb(), send_calibrate()), and the
+  mtlk_mmb_is_bcl() of the build without CONFIG_WAVE_DEBUG has none
+  either: add a prototype and keep the code.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/beacon_manager.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/beacon_manager.c
+@@ -1787,7 +1787,7 @@ void wave_unsolicited_frame_templ_unmap_
+   }
+ }
+ 
+-mtlk_error_t _wave_unsolicited_frame_template_push(mtlk_core_t *core, u8 const *data, uint16 len, uint16 interval,
++static mtlk_error_t _wave_unsolicited_frame_template_push(mtlk_core_t *core, u8 const *data, uint16 len, uint16 interval,
+                                                    uint8 frame_type, uint8 time_stamp_offset, bool enable)
+ {
+   UMI_UNSOLICITED_SET       *psUmiUnsolicitedFrame;
+@@ -1888,7 +1888,7 @@ mtlk_error_t _wave_unsolicited_frame_tem
+   return err;
+ }
+ 
+-mtlk_error_t _wave_unsolicited_frame_template_push_wrap( mtlk_core_t *core)
++static mtlk_error_t _wave_unsolicited_frame_template_push_wrap( mtlk_core_t *core)
+ {
+   unsigned               len = 0;
+   u8                     *buf = NULL;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/core.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/core.c
+@@ -397,7 +397,7 @@ int __MTLK_IFUNC mtlk_core_schedule_user
+     \param   data_size        Size of data buffer provided by caller
+ 
+ */
+-int __MTLK_IFUNC mtlk_core_schedule_emergency_task (struct nic *nic,
++static int __MTLK_IFUNC mtlk_core_schedule_emergency_task (struct nic *nic,
+                                                     mtlk_handle_t object,
+                                                     mtlk_core_task_func_t func,
+                                                     const void *data, size_t size,
+@@ -417,7 +417,7 @@ int __MTLK_IFUNC mtlk_core_schedule_emer
+     \param   data_size        Size of data buffer provided by caller
+ 
+ */
+-int __MTLK_IFUNC mtlk_core_schedule_hw_task(struct nic *nic,
++static int __MTLK_IFUNC mtlk_core_schedule_hw_task(struct nic *nic,
+                                             mtlk_handle_t object,
+                                             mtlk_core_task_func_t func,
+                                             const void *data, size_t size,
+@@ -1198,7 +1198,7 @@ mtlk_core_convert_dhcp_bcast_to_ucast(mt
+   return res;
+ }
+ 
+-mtlk_nbuf_t* subst_ip_to_arp_probe ( mtlk_nbuf_t            **nbuf_in_out,
++static mtlk_nbuf_t* subst_ip_to_arp_probe ( mtlk_nbuf_t            **nbuf_in_out,
+                                      mtlk_osal_timestamp_t *last_arp_req)
+ {
+   struct ethhdr *ether_header_in, *ether_header_arp;
+@@ -1527,7 +1527,7 @@ wave_core_find_sta (mtlk_core_t *core, c
+   return __wave_core_find_sta(core, mac);
+ }
+ 
+-void mtlk_process_mscs_ul_packet(mtlk_nbuf_t* nbuf, sta_entry *sta, const uint8 *dscp_table)
++static void mtlk_process_mscs_ul_packet(mtlk_nbuf_t* nbuf, sta_entry *sta, const uint8 *dscp_table)
+ {
+   wave_ip_classifier_t ip_tuple;
+   struct ethhdr *ether_header = NULL;
+@@ -2687,7 +2687,7 @@ mtlk_core_on_bss_res_freed (mtlk_core_t
+   mtlk_core_dec_cnt(nic, MTLK_CORE_CNT_MAN_FRAMES_RES_QUEUE);
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ mtlk_wait_all_packets_confirmed(mtlk_core_t *nic)
+ {
+ #define SQ_WAIT_ALL_PACKETS_CFM_TIMEOUT_TOTAL  (2 * MSEC_PER_SEC)
+@@ -2992,7 +2992,7 @@ _wave_core_cfg_init_dynamic_edca (mtlk_c
+   return res;
+ }
+ 
+-int mtlk_core_init_defaults (mtlk_core_t *core)
++static int mtlk_core_init_defaults (mtlk_core_t *core)
+ {
+   int res = MTLK_ERR_UNKNOWN;
+ 
+@@ -3623,7 +3623,7 @@ _mtlk_core_get_mac_addr (mtlk_handle_t h
+   return mtlk_clpb_push(clpb, &mac_addr, sizeof(mac_addr));
+ }
+ 
+-int mtlk_get_dbg_channel_availability_check_time(mtlk_scan_support_t* obj)
++static int mtlk_get_dbg_channel_availability_check_time(mtlk_scan_support_t* obj)
+ {
+   mtlk_df_t *df;
+   mtlk_df_user_t *df_user;
+@@ -6975,7 +6975,7 @@ _mtlk_core_mcast_group_id_action (mtlk_h
+   return MTLK_ERR_OK;
+ }
+ 
+-int _mtlk_core_mcast_helper_group_id_action (mtlk_handle_t hcore, const void* data, uint32 data_size)
++static int _mtlk_core_mcast_helper_group_id_action (mtlk_handle_t hcore, const void* data, uint32 data_size)
+ {
+   mtlk_core_t *core = HANDLE_T_PTR(mtlk_core_t, hcore);
+   mtlk_clpb_t *clpb = *(mtlk_clpb_t **) data;
+@@ -7488,7 +7488,7 @@ __mtlk_core_mngmnt_frame_notify (mtlk_co
+   }
+ }
+ 
+-void
++static void
+ copy_mtlk_chandef(struct mtlk_chan_def *mcd, struct mtlk_chan_def *mcs)
+ {
+   struct mtlk_channel *mc_dest = &mcd->chan;
+@@ -9613,7 +9613,7 @@ _handle_class3_error_ind_handle (mtlk_ha
+   return MTLK_ERR_OK;
+ }
+ 
+-void mtlk_cca_step_up_if_allowed (mtlk_core_t* core, int cwi_noise, int limit, int step_up)
++static void mtlk_cca_step_up_if_allowed (mtlk_core_t* core, int cwi_noise, int limit, int step_up)
+ {
+   wave_radio_t *radio = wave_vap_radio_get(core->vap_handle);
+   int threshold;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/core.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/core.h
+@@ -1170,6 +1170,14 @@ static __INLINE struct mtlk_chan_def* __
+ bool __MTLK_IFUNC mtlk_extract_ip_tuple (mtlk_nbuf_t *nbuf, sta_entry *sta, wave_ip_classifier_t *ip_tuple);
+ bool __MTLK_IFUNC mtlk_compare_ip_tuple(u8 mask_bitmap, wave_ip_classifier_t tuple1, wave_ip_classifier_t tuple2);
+ 
++int __MTLK_IFUNC
++_mtlk_core_switch_channel_normal(mtlk_core_t *master_core, struct mtlk_chan_def *chandef);
++bool _mtlk_core_is_radar_chan(struct mtlk_channel *channel);
++void __MTLK_IFUNC core_wds_beacon_process(mtlk_core_t *master_core, wds_beacon_data_t *beacon_data);
++mtlk_error_t __MTLK_IFUNC
++mtlk_core_set_pcie_speed (mtlk_core_t *core, uint16 pcie_speed);
++mtlk_error_t __MTLK_IFUNC mtlk_core_get_pcie_speed(struct pci_dev *pdev, uint16 *pcie_speed);
++
+ #undef LOG_LOCAL_GID
+ #undef LOG_LOCAL_FID
+ 
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/core_config.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/core_config.c
+@@ -1923,7 +1923,7 @@ core_cfg_country_code_set_by_str (mtlk_c
+ }
+ 
+ /* Processing of required initial data (from hostapd) */
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ core_cfg_set_hostapd_initial_data (mtlk_core_t *core, struct intel_vendor_initial_data_cfg* data)
+ {
+   uint8 band, net_mode;
+@@ -2414,7 +2414,7 @@ void core_cfg_set_tx_power_limit (mtlk_c
+   }
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ mtlk_core_add_four_addr_entry (mtlk_core_t* nic, const IEEE_ADDR *addr)
+ {
+   ieee_addr_entry_t *ieee_addr_entry = NULL;
+@@ -2451,7 +2451,7 @@ mtlk_core_add_four_addr_entry (mtlk_core
+   return MTLK_ERR_OK;
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ mtlk_core_del_four_addr_entry (mtlk_core_t *nic, const IEEE_ADDR *addr)
+ {
+   MTLK_HASH_ENTRY_T(ieee_addr) *h;
+@@ -4513,12 +4513,12 @@ BOOL mtlk_core_cfg_wds_wpa_entry_exists
+   return _mtlk_core_ieee_addr_entry_exists(nic, addr, &nic->wds_wpa_sta_list, "WDS WPA");
+ }
+ 
+-int mtlk_core_cfg_add_wds_wpa_entry (mtlk_core_t* nic, const IEEE_ADDR *addr)
++static int mtlk_core_cfg_add_wds_wpa_entry (mtlk_core_t* nic, const IEEE_ADDR *addr)
+ {
+   return _mtlk_core_add_ieee_addr_entry(nic, addr, &nic->wds_wpa_sta_list, "WDS WPA");
+ }
+ 
+-int mtlk_core_cfg_del_wds_wpa_entry (mtlk_core_t* nic, const IEEE_ADDR *addr)
++static int mtlk_core_cfg_del_wds_wpa_entry (mtlk_core_t* nic, const IEEE_ADDR *addr)
+ {
+   return _mtlk_core_del_ieee_addr_entry(nic, addr, &nic->wds_wpa_sta_list, "WDS WPA",
+     TRUE);
+@@ -4539,7 +4539,7 @@ _mtlk_core_store_max_mpdu_length (mtlk_c
+     WAVE_RADIO_PDB_SET_INT(wave_vap_radio_get(core->vap_handle), PARAM_DB_RADIO_MAX_MPDU_LENGTH, max_mpdu_length);
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ mtlk_core_cfg_receive_max_mpdu_length (mtlk_core_t *core, uint32 *max_mpdu_length)
+ {
+     mtlk_txmm_msg_t         man_msg;
+@@ -9543,7 +9543,7 @@ _wave_core_del_mld_vap_notify(mtlk_core_
+   }
+ }
+ 
+-mtlk_error_t __MTLK_IFUNC
++static mtlk_error_t __MTLK_IFUNC
+ wave_core_send_remove_mld (mtlk_core_t *nic, struct mxl_mld_remove *mld_rem)
+ {
+   mtlk_error_t      res = MTLK_ERR_OK;
+@@ -10860,7 +10860,7 @@ wave_get_phy_mode(mtlk_core_t *core, u8
+   }
+ }
+ 
+-int get_max_supported_bw(int chan, mtlk_hw_band_e band)
++static int get_max_supported_bw(int chan, mtlk_hw_band_e band)
+ {
+   switch (band) {
+     case MTLK_HW_BAND_2_4_GHZ:
+@@ -10880,7 +10880,7 @@ int get_max_supported_bw(int chan, mtlk_
+     }
+ }
+ 
+-bool is_valid_channel(int chan, mtlk_hw_band_e hw_band)
++static bool is_valid_channel(int chan, mtlk_hw_band_e hw_band)
+ {
+   int band = hw_band;
+ 
+@@ -11604,7 +11604,7 @@ wave_core_set_fixed_rate_thermal (mtlk_h
+   MTLK_CLPB_END
+ }
+ 
+-mtlk_error_t __MTLK_IFUNC
++static mtlk_error_t __MTLK_IFUNC
+ _wave_core_fixed_rate_thermal_params_get (mtlk_core_t *core, wave_thermal_cfg_t *rate_thermal_params)
+ {
+   int res = MTLK_ERR_OK;
+@@ -11933,7 +11933,7 @@ static int wave_core_cfg_store_and_send_
+ 
+ 
+ /* Read preamble_punct_cca_ov_cfg data from PDB */
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ wave_core_cfg_read_preamble_punct_cca_ov_cfg (mtlk_core_t *core, UMI_PREAMBLE_PUNCT_CCA_OVERRIDE *req)
+ {
+   wave_radio_t *radio = wave_vap_radio_get(core->vap_handle);
+@@ -12437,7 +12437,7 @@ wave_nl_send_msg(const uint8 event_id, s
+   return MTLK_ERR_OK;
+ }
+ 
+-mtlk_error_t __MTLK_IFUNC
++static mtlk_error_t __MTLK_IFUNC
+ _wave_whm_nl_send_msg(const uint8 event_id, struct wireless_dev *wdev,
+                       uint8 warning_id, uint8 layer_info)
+ {
+@@ -14139,7 +14139,7 @@ wave_get_core_from_csi_vap_info (mtlk_co
+   return NULL;
+ }
+ 
+-enum wave_csi_frag __MTLK_IFUNC
++static enum wave_csi_frag __MTLK_IFUNC
+ wave_core_check_csi_frag (mtlk_core_t *nic, uint8 *csi_data)
+ {
+   uint64 csi_signature;
+@@ -14188,7 +14188,7 @@ wave_core_check_csi_frag (mtlk_core_t *n
+   }
+ }
+ 
+-void __MTLK_IFUNC
++static void __MTLK_IFUNC
+ wave_core_copy_csi_stats (mtlk_core_t *master_nic, uint8 *csi_data, uint32 data_len, uint8 is_first_frag)
+ {
+   sta_entry *csi_sta = NULL;
+@@ -15791,7 +15791,7 @@ mtlk_error_t __MTLK_IFUNC wave_core_get_
+   return res;
+ }
+ 
+-mtlk_error_t wave_core_send_vw_test_mode(mtlk_core_t *core, uint8 enable)
++static mtlk_error_t wave_core_send_vw_test_mode(mtlk_core_t *core, uint8 enable)
+ {
+   mtlk_error_t         res = MTLK_ERR_OK;
+   mtlk_txmm_msg_t      man_msg;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_mmb.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_mmb.c
+@@ -524,14 +524,14 @@ MTLK_HW_INIT_EVT_WAIT (mtlk_hw_t *hw, ui
+   return res;
+ }
+ 
+-void isr_action_init (mtlk_hw_t *hw, mtlk_irq_handler_data *ihd)
++static void isr_action_init (mtlk_hw_t *hw, mtlk_irq_handler_data *ihd)
+ {
+   (void)mtlk_ccr_clear_interrupts(hw->ccr, MTLK_IRQ_LEGACY);
+   MTLK_HW_INIT_EVT_SET(hw); /* Interrupts will be enabled by bootstrap code */
+   _mtlk_mmb_hw_inc_cnt(hw, MTLK_HW_SOURCE_CNT_ISRS_INIT);
+ }
+ 
+-void isr_action_normal (mtlk_hw_t *hw, mtlk_irq_handler_data *ihd)
++static void isr_action_normal (mtlk_hw_t *hw, mtlk_irq_handler_data *ihd)
+ {
+   _mtlk_mmb_hw_inc_cnt(hw, MTLK_HW_SOURCE_CNT_ISRS_TO_DPC);
+   /* Interrupts will be enabled by tasklet */
+@@ -1535,7 +1535,8 @@ the_trap:
+ #define WAVE_RTLOG_CSI_UDP_SRC_PORT   0xFFFE /* Unique Source Port for CSI RTlog Packets */
+ #define WAVE_RTLOG_CSI_UDP_DEST_PORT  0xFFFF /* Unique Destination Port for CSI RTlog Packets */
+ 
+-BOOL __MTLK_IFUNC
++#if MTLK_USE_DIRECTCONNECT_DP_API
++static BOOL __MTLK_IFUNC
+ wave_rtlog_packet_is_csi(struct sk_buff *skb, uint32 *udp_data_len)
+ {
+   wave_csi_rtlog_pck_hdr_t *csi_rtlog_pck_hdr = NULL;
+@@ -1555,6 +1556,7 @@ wave_rtlog_packet_is_csi(struct sk_buff
+ 
+   return FALSE;
+ }
++#endif
+ 
+ #if MTLK_USE_DIRECTCONNECT_DP_API
+ /* helper function for DataPath driver RX callback  */
+@@ -4140,7 +4142,7 @@ _mtlk_mmb_wait_chi_magic(mtlk_hw_t *hw)
+   return MTLK_ERR_HW;
+ }
+ 
+-int
++static int
+ _mtlk_mmb_send_hw_dep_cfg (mtlk_hw_t *hw)
+ {
+   int                           res;
+@@ -10217,7 +10219,7 @@ trap:
+ #endif
+ }
+ 
+-BOOL _mtlk_mmb_is_dst_sta_valid (mtlk_vap_handle_t vap_handle, const uint8 *buf, uint32 line)
++static BOOL _mtlk_mmb_is_dst_sta_valid (mtlk_vap_handle_t vap_handle, const uint8 *buf, uint32 line)
+ {
+   uint8 *dst_addr = WLAN_GET_ADDR1((uint8 *) buf);
+   uint16 sid = mtlk_core_get_sid_by_addr(mtlk_vap_get_core(vap_handle), dst_addr);
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_mmb.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_mmb.h
+@@ -928,4 +928,35 @@ void __MTLK_IFUNC
+ wave_core_get_radio_la_mu_vht_stats (mtlk_core_t *core, mtlk_wssa_drv_radio_la_mu_vht_stats_t *stats, uint8 *mu);
+ 
+ #endif /* CONFIG_WAVE_DEBUG */
++int __MTLK_IFUNC
++mtlk_psdb_load_to_hw (mtlk_hw_t *hw, mtlk_txmm_t *txmm);
++int __MTLK_IFUNC
++mtlk_hw_get_hw_dump_info (mtlk_hw_t *hw, wave_hw_dump_info_t **hw_dump_info);
++uint32 hw_get_max_tx_antennas (mtlk_hw_t *hw);
++uint32 hw_get_max_rx_antennas (mtlk_hw_t *hw);
++int __MTLK_IFUNC
++mtlk_hw_psdb_send_fields (mtlk_hw_t *hw, mtlk_txmm_t *txmm, uint32 *wbuf, int nof_words, uint32 psd_version);
++int __MTLK_IFUNC
++mtlk_hw_psdb_send_table (mtlk_hw_t *hw, mtlk_txmm_t *txmm, uint32 table_id, uint32 *wbuf, int nof_words);
++int __MTLK_IFUNC
++mtlk_hw_load_file_by_hw (mtlk_hw_t *hw, char *fname, mtlk_df_fw_file_buf_t *fb);
++void __MTLK_IFUNC
++mtlk_hw_unload_file_by_hw (mtlk_hw_t *hw, mtlk_df_fw_file_buf_t *fb);
++mtlk_eeprom_data_t * __MTLK_IFUNC
++mtlk_hw_get_eeprom(mtlk_hw_t *hw);
++uint8 * __MTLK_IFUNC
++wave_hw_get_afe_data (mtlk_hw_t *hw, unsigned *size);
++int __MTLK_IFUNC
++mtlk_efuse_eeprom_load_to_hw (mtlk_hw_t *hw, mtlk_txmm_t *txmm, mtlk_hw_band_e band);
++int __MTLK_IFUNC
++mtlk_hw_send_hdk_antennas_config (mtlk_hw_t *hw);
++mtlk_error_t __MTLK_IFUNC
++wave_hw_read_fw_trace_buffers (mtlk_hw_t *hw, mtlk_seq_entry_t *s);
++
++void
++hw_mac_update_peers_stats (mtlk_hw_t *hw, mtlk_core_t *core);
++
++void __MTLK_IFUNC
++mtlk_core_get_tx_power_data (mtlk_core_t *core, mtlk_tx_power_data_t *tx_power_data);
++
+ #endif /* __HW_MMB_H__ */
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_stats.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_stats.c
+@@ -1275,7 +1275,7 @@ mtlk_hw_clean_sta_statistics_by_sid(mtlk
+   mtlk_osal_lock_release(&hw_stats->lock);
+ }
+ 
+-void wave_monitor_tx_stall(sta_entry *sta)
++static void wave_monitor_tx_stall(sta_entry *sta)
+ {
+   if (sta->tx_rx_stall_warning.tx_warn_count == 0)
+   {
+@@ -1295,7 +1295,7 @@ void wave_monitor_tx_stall(sta_entry *st
+   }
+ }
+ 
+-void wave_monitor_rx_stall(sta_entry *sta)
++static void wave_monitor_rx_stall(sta_entry *sta)
+ {
+ #ifdef MTLK_WAVE_700
+   mtlk_hw_t *hw = mtlk_vap_get_hw(sta->vap_handle);
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/ieee80211_crc32.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/ieee80211_crc32.c
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include "mtlkinc.h"
++#include "ieee80211_crc32.h"
+ 
+ static const u32 crc32_table[256] = {
+ 	0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419,
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mac80211.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mac80211.h
+@@ -102,4 +102,6 @@ wave_mac80211_reset_all_chan_stats (mtlk
+ int __MTLK_IFUNC
+ wv_ieee80211_6ghz_update_wiphy_power_mode_and_wiphy_regd(struct wiphy *wiphy, struct wireless_dev *wdev, uint8 *data);
+ 
++void wv_print_regd_rules (const struct ieee80211_regdomain *regd);
++
+ #endif /* _MTLK_MAC80211_H_ */
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_analyzer.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_analyzer.c
+@@ -166,7 +166,7 @@ _wave_algo_calc_misc_dbm_fx_val (unsigne
+ }
+ 
+ /* Calculate the sum of two values in dBm */
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ wave_algo_sum_dbm_values (int val1, int val2)
+ {
+   int vmax, delta, d_dbm, fx;
+@@ -198,7 +198,7 @@ wave_algo_sum_dbm_values (int val1, int
+  *      A = 10*log10(alfa)
+  *      B = 10*log10(1 - alfa)
+  */
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ wave_algo_moving_avg_process_sample (int last, int sample, int a, int b)
+ {
+   int next;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_ccr_common.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_ccr_common.c
+@@ -12,6 +12,7 @@
+ *******************************************************************************/
+ 
+ #include "mtlkinc.h"
++#include "mtlk_ccr_common.h"
+ 
+ #define LOG_LOCAL_GID   GID_CCR_COMMON
+ #define LOG_LOCAL_FID   0
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_linux.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_linux.c
+@@ -26,6 +26,8 @@
+ #include "mtlklist.h"
+ #include "mtlk_df_user_priv.h"
+ #include "mtlk_coreui.h"
++#include "mtlk_df.h"
++#include "mtlk_df_priv.h"
+ 
+ 
+ #define LOG_LOCAL_GID   GID_DFLINUX
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user.c
+@@ -27,6 +27,7 @@
+ #include "mtlk_df.h"
+ #include "mtlk_df_nbuf.h"
+ #include "mtlk_hs20.h"
++#include "mtlk_hs20_api.h"
+ #include "mac80211.h"
+ #include "mhi_umi.h"
+ #include "cfg80211.h"
+@@ -1036,7 +1037,7 @@ _mtlk_df_user_ppa_start_xmit (struct net
+ EXPORT_SYMBOL(_mtlk_df_user_ppa_start_xmit);
+ 
+ /* Fn to get vapid from subif param through DCDP API*/
+-int
++static int
+ mtlk_get_dcdp_subif_vapid(mtlk_dp_subif_t *subif_id, int32_t port_id)
+ {
+   struct dc_dp_subif dc_dp_subif;
+@@ -3494,7 +3495,7 @@ typedef struct _mtlk_df_user_cfg_limit_t
+   char  *name;
+ } mtlk_df_user_cfg_limit_t;
+ 
+-BOOL __MTLK_IFUNC
++static BOOL __MTLK_IFUNC
+ mtlk_df_user_cfg_param_limits_valid (mtlk_df_user_cfg_limit_t *limits, const uint32 *params, int size)
+ {
+     mtlk_df_user_cfg_limit_t *lim;
+@@ -4780,7 +4781,7 @@ _mtlk_df_user_get_fw_cmd_by_intvec (uint
+ 
+ #endif /* CONFIG_WAVE_DEBUG */
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ _mtlk_df_user_iwpriv_get_param(mtlk_df_user_t* df_user, uint32 param_id, char* data, mtlk_iwpriv_params_t params, uint16* length)
+ {
+   int res;
+@@ -5280,7 +5281,7 @@ _mtlk_df_user_iwpriv_get_param(mtlk_df_u
+   return res;
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ _mtlk_df_user_iwpriv_set_param(mtlk_df_user_t* df_user, uint32 param_id, char* data, mtlk_iwpriv_params_t params)
+ {
+   int res;
+@@ -7282,7 +7283,7 @@ err_ret:
+   return _mtlk_df_mtlk_to_linux_error_code(res);
+ }
+ 
+-const char * _wave_acl_policy_to_str (enum wave_acl_policy policy)
++static const char * _wave_acl_policy_to_str (enum wave_acl_policy policy)
+ {
+   switch (policy) {
+     case WAVE_ACL_POLICY_ACCEPT:
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user_priv.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user_priv.h
+@@ -569,6 +569,9 @@ uint8 wave_get_drv_vap_id_from_dcdp_vap_
+ uint8 wave_df_user_get_dcdp_vap_id (mtlk_df_user_t* df_user);
+ int mtlk_core_dp_get_subif_cb (mtlk_df_user_t *df_user, char *mac_addr, uint32_t *subif, int32_t port_id);
+ 
++mtlk_df_user_t *
++mtlk_df_user_dfuser_from_skb(struct sk_buff *skb);
++
+ #undef  LOG_LOCAL_GID
+ #undef  LOG_LOCAL_FID
+ 
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_dfg.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_dfg.h
+@@ -57,5 +57,8 @@ mtlk_dfg_get_driver_wss(void);
+ global_stadb_t * __MTLK_IFUNC
+ mtlk_dfg_get_driver_stadb(void);
+ 
++void _mtlk_dfg_register_df(mtlk_ldlist_entry_t *entry);
++void _mtlk_dfg_unregister_df(mtlk_ldlist_entry_t *entry);
++
+ 
+ #endif /* __DFG_H__ */
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_dfg_linux.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_dfg_linux.c
+@@ -41,6 +41,7 @@
+ #include "core.h"
+ #include "mtlkhal.h"
+ #include "mtlk_df.h"
++#include "mtlk_dfg.h"
+ #include "mtlk_hs20.h"
+ #include "stadb.h"
+ #include "mtlknbufstats.h"
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_mmb_drv.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_mmb_drv.c
+@@ -1323,7 +1323,7 @@ _mmb_txdm_init(mtlk_hw_api_t *hw_api) {
+   return mtlk_mmb_txdm_init(hw_api->hw, hw_api);
+ }
+ 
+-void kill_all_tasklets (mtlk_mmb_drv_t *obj)
++static void kill_all_tasklets (mtlk_mmb_drv_t *obj)
+ {
+   int i;
+ 
+@@ -1499,7 +1499,7 @@ _mmb_drv_cleanup(mtlk_mmb_drv_t *obj, BO
+   MTLK_CLEANUP_END(mmb_drv, MTLK_OBJ_PTR(obj));
+ }
+ 
+-int init_all_tasklets (mtlk_mmb_drv_t *obj)
++static int init_all_tasklets (mtlk_mmb_drv_t *obj)
+ {
+   tasklet_func **tasklets;
+   int i;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_mmb_drv.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_mmb_drv.h
+@@ -119,4 +119,7 @@ mtlk_mmb_drv_get_pci_dev(struct _mtlk_mm
+ /* Wait for card tasklets to finish. Call after mtlk_vap_set_stopped(). */
+ void __MTLK_IFUNC
+ mtlk_mmb_drv_drain_tasklets(mtlk_hw_t *hw);
++
++BOOL __MTLK_IFUNC
++mtlk_mmb_is_bcl (void);
+ #endif /* __MTLK_MMB_DRV_H_INCLUDED__ */
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_psdb.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_psdb.c
+@@ -24,6 +24,7 @@
+ #include "mtlk_psdb.h"
+ #include "core.h"
+ #include "hw_mmb.h"
++#include "hw_mmb_priv.h"
+ 
+ #include "mtlk_df.h"
+ #include "mtlk_df_fw.h"
+@@ -1488,7 +1489,7 @@ err_push:
+     return res;
+ }
+ 
+-uint32 __MTLK_IFUNC
++static uint32 __MTLK_IFUNC
+ wave_psdb_get_ant_gain_by_freq (hw_psdb_t *psdb, uint32 freq)
+ {
+   psdb_ant_gain_per_freq_table_t *agpf;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/scan_support.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/scan_support.c
+@@ -392,7 +392,7 @@ wave_scan_support_fill_chan_bonding_by_c
+   }
+ }
+ 
+-void __MTLK_IFUNC
++static void __MTLK_IFUNC
+ wave_scan_support_fill_chan_bonding_by_chan_6g (wave_chan_bonding_t *out_data, unsigned center_chan, unsigned primary_chan)
+ {
+   wave_chan_bonding_t *cfg = NULL;
+@@ -453,7 +453,7 @@ wave_scan_support_fill_chan_bonding_320m
+ 
+ /* the scan timer calls this one, which passes the serious work to the serializer */
+ /* any context calling abort_scan may also call it */
+-int scan_hrtimer_clb_func(mtlk_osal_hrtimer_t *timer, mtlk_handle_t nic)
++static int scan_hrtimer_clb_func(mtlk_osal_hrtimer_t *timer, mtlk_handle_t nic)
+ {
+   mtlk_core_t *core = (mtlk_core_t *) nic;
+ 
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/scan_support.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/scan_support.h
+@@ -398,6 +398,9 @@ wave_scan_get_dev_status(mtlk_core_t *co
+ 
+ void scan_update_curr_chan_info(mtlk_core_t *core, int noise, unsigned ch_load);
+ 
++int send_calibrate(mtlk_core_t *core, mtlk_hw_band_e band, unsigned cw,
++                   const u8 chans[MAX_CALIB_CHANS], unsigned num_chans, uint32 *status);
++
+ #undef LOG_LOCAL_GID
+ #undef LOG_LOCAL_FID
+ 
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/shared/mtlk_gpl_helper.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/shared/mtlk_gpl_helper.c
+@@ -22,6 +22,7 @@
+ 
+ #include "mtlkinc.h"
+ #include "mhi_umi_propr.h"
++#include "mtlk_gpl_helper.h"
+ 
+ uint32 __MTLK_IFUNC mtlk_get_umi_man_req_size(void)
+ {
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/stadb.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/stadb.c
+@@ -2533,7 +2533,7 @@ mtlk_stadb_stop (sta_db *stadb)
+   MTLK_STOP_END(sta_db, MTLK_OBJ_PTR(stadb))
+ }
+ 
+-void _wave_stadb_cleanup_whm_sta_list (sta_db *stadb)
++static void _wave_stadb_cleanup_whm_sta_list (sta_db *stadb)
+ {
+   mtlk_hash_enum_t              e;
+   MTLK_HASH_ENTRY_T(ieee_addr) *h;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/utils.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/utils.c
+@@ -205,7 +205,7 @@ size_t __MTLK_IFUNC wave_remove_spaces (
+   return i - str;
+ }
+ 
+-u8 __MTLK_IFUNC find_bit_offset (u8 val)
++static u8 __MTLK_IFUNC find_bit_offset (u8 val)
+ {
+   u8 res = 0;
+   for (; val; val >>= 1) {
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/vendor_cmds.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/vendor_cmds.c
+@@ -2847,7 +2847,7 @@ static int _wave_ieee80211_vendor_get_Fi
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_RTSmode (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_RTSmode (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                         const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -2894,7 +2894,7 @@ static int _wave_cfg80211_vendor_get_aqm
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_MaxMpduLen (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_MaxMpduLen (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                            const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -2913,7 +2913,7 @@ int _wave_ieee80211_vendor_get_MaxMpduLe
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_BfMode (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_BfMode (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                        const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -2932,7 +2932,7 @@ int _wave_ieee80211_vendor_get_BfMode (s
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_ActiveAntMask (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_ActiveAntMask (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                               const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -2951,7 +2951,7 @@ int _wave_ieee80211_vendor_get_ActiveAnt
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_FourAddrStas (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_FourAddrStas (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                              const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -2970,7 +2970,7 @@ int _wave_ieee80211_vendor_get_FourAddrS
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_TxopConfig (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_TxopConfig (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                            const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -2989,7 +2989,7 @@ int _wave_ieee80211_vendor_get_TxopConfi
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_SsbMode (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_SsbMode (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                         const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3008,7 +3008,7 @@ int _wave_ieee80211_vendor_get_SsbMode (
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_EnableMRCoex (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_EnableMRCoex (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                              const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3027,7 +3027,7 @@ int _wave_ieee80211_vendor_get_EnableMRC
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_McastRange (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_McastRange (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                            const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3046,7 +3046,7 @@ int _wave_ieee80211_vendor_get_McastRang
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_McastRange6 (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_McastRange6 (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                             const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3065,7 +3065,7 @@ int _wave_ieee80211_vendor_get_McastRang
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_forward_unknown_mcast_flag (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_forward_unknown_mcast_flag (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                                           const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3084,7 +3084,7 @@ int _wave_ieee80211_vendor_get_forward_u
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_OnlineACM (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_OnlineACM (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                           const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3103,7 +3103,7 @@ int _wave_ieee80211_vendor_get_OnlineACM
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_AlgoCalibrMask (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_AlgoCalibrMask (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                                const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3122,7 +3122,7 @@ int _wave_ieee80211_vendor_get_AlgoCalib
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_RestrictAcMode (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_RestrictAcMode (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                                const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3141,7 +3141,7 @@ int _wave_ieee80211_vendor_get_RestrictA
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_PdThresh (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_PdThresh (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                          const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3161,7 +3161,7 @@ int _wave_ieee80211_vendor_get_PdThresh
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_FastDrop (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_FastDrop (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                          const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -3180,7 +3180,7 @@ int _wave_ieee80211_vendor_get_FastDrop
+  *  \return     Linux error code
+  *
+  */
+-int _wave_ieee80211_vendor_get_pvt_sensor (struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_pvt_sensor (struct wiphy *wiphy, struct wireless_dev *wdev,
+                                            const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -4546,7 +4546,7 @@ static int _wave_ieee80211_vendor_set_Sl
+   return set_int_params(wiphy, wdev, data, data_len, PRM_ID_PROBING_MASK);
+ }
+ 
+-int _wave_ieee80211_vendor_get_SlowProbingMask(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_SlowProbingMask(struct wiphy *wiphy, struct wireless_dev *wdev,
+                 const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -4647,7 +4647,7 @@ static int _wave_ieee80211_vendor_set_Fi
+   return set_int_params(wiphy, wdev, data, data_len, PRM_ID_FIXED_LTF_AND_GI);
+ }
+ 
+-int _wave_ieee80211_vendor_get_FixedLtfGi(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_FixedLtfGi(struct wiphy *wiphy, struct wireless_dev *wdev,
+                 const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -5687,7 +5687,7 @@ _wave_ieee80211_vendor_get_ML_sta_list (
+ }
+ #endif
+ 
+-int _wave_ieee80211_vendor_get_UnconnTime(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_UnconnTime(struct wiphy *wiphy, struct wireless_dev *wdev,
+                 const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+@@ -5830,7 +5830,7 @@ static int _wave_ieee80211_vendor_set_Fi
+   return set_int_params(wiphy, wdev, data, data_len, PRM_ID_FIXED_POWER);
+ }
+ 
+-int _wave_ieee80211_vendor_get_FixedPower(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int _wave_ieee80211_vendor_get_FixedPower(struct wiphy *wiphy, struct wireless_dev *wdev,
+                 const void *data, int data_len)
+ {
+   ILOG1_SSD("%s: Invoked from %s (%i)", wdev->netdev->name, current->comm, current->pid);
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_radio.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_radio.c
+@@ -1656,7 +1656,7 @@ int wave_radio_beacon_change(
+   return _mtlk_df_mtlk_to_linux_error_code(res);
+ }
+ 
+-int _wave_radio_set_ap_beacon_info(wave_radio_t *radio, struct net_device *ndev,
++static int _wave_radio_set_ap_beacon_info(wave_radio_t *radio, struct net_device *ndev,
+                                    struct ieee80211_bss_conf *bss_conf)
+ {
+   struct mtlk_beacon_info_parameters beacon_params;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_thermal.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_thermal.c
+@@ -27,6 +27,7 @@ and approved by Maxlinear in writing.
+ #include "core_config.h"
+ #include "mtlk_df_priv.h"
+ #include "mtlk_coc.h"
++#include "wave_thermal.h"
+ 
+ #ifdef CONFIG_THERMAL
+ #include <linux/thermal.h>
+@@ -75,7 +76,7 @@ struct wave_thermal {
+ static int  last_temp_mC[WAVE_CARD_RADIO_NUM_MAX] = {25000};    /* Seed ~25°C; will be overwritten after first valid read */
+ static bool last_valid[WAVE_CARD_RADIO_NUM_MAX]   = {false};
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ #if LINUX_VERSION_IS_LESS(6,0,0)
+ wave_thermal_zone_get_temp (void *data, int *temperature)
+ #else
+@@ -173,7 +174,7 @@ end:
+   return _mtlk_df_mtlk_to_linux_error_code(res);
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ wave_cooling_get_max_state (struct thermal_cooling_device *cd,
+             unsigned long *state)
+ {
+@@ -203,7 +204,7 @@ wave_cooling_get_max_state (struct therm
+   return _mtlk_df_mtlk_to_linux_error_code(MTLK_ERR_OK);
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ wave_cooling_get_cur_state (struct thermal_cooling_device *cd,
+             unsigned long *state)
+ {
+@@ -408,7 +409,7 @@ _wave_cooling_cur_state_cooling_method(w
+   return res;
+ }
+ 
+-int __MTLK_IFUNC
++static int __MTLK_IFUNC
+ wave_cooling_set_cur_state(struct thermal_cooling_device *cd,
+             unsigned long state)
+ {
+--- a/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/wave_dataex.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/wave_dataex.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include "mtlkinc.h"
++#include "dataex.h"
+ 
+ #define LOG_LOCAL_GID   GID_DATAEX
+ #define LOG_LOCAL_FID   0

@@ -1,0 +1,32 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iwlwav: cast mtlk_data_direction_e for the DMA attribute calls
+
+dma_map_single_attrs() and dma_unmap_single_attrs() take an enum
+dma_data_direction. The other DMA calls of these two functions already
+cast the direction; GCC 15 reports the two calls without a cast
+(-Wenum-conversion) and the driver builds with -Werror.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_defs.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_defs.c
+@@ -369,7 +369,7 @@ mtlk_osal_map_to_phys_addr (void
+ #endif
+ 
+ #ifdef CONFIG_DMA_MIXCOHERENT
+-  dma_addr = dma_map_single_attrs(dev_ctx, buffer, size, direction, DMA_ATTR_NON_CONSISTENT);
++  dma_addr = dma_map_single_attrs(dev_ctx, buffer, size, (enum dma_data_direction)direction, DMA_ATTR_NON_CONSISTENT);
+ #else
+   dma_addr = dma_map_single(dev_ctx, buffer, size, (enum dma_data_direction)direction); /* topaz */
+ #endif
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_osdep_defs.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_osdep_defs.h
+@@ -169,7 +169,7 @@ mtlk_osal_unmap_phys_addr (void
+   /*  mtlk_osal_map_to_phys_addr() may return 0x0. For such case we don't need to unmap memory area. */
+   if (addr) {
+ #ifdef CONFIG_DMA_MIXCOHERENT
+-    dma_unmap_single_attrs(dev_ctx, addr, size, direction, DMA_ATTR_NON_CONSISTENT);
++    dma_unmap_single_attrs(dev_ctx, addr, size, (enum dma_data_direction)direction, DMA_ATTR_NON_CONSISTENT);
+ #else
+     dma_unmap_single(dev_ctx, addr, size, (enum dma_data_direction)direction);
+ #endif

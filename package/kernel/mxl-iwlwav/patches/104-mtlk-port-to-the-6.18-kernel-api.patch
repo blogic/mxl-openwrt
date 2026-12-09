@@ -1,0 +1,143 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iwlwav: mtlk: port to the 6.18 kernel API
+
+- asm/unaligned.h is linux/unaligned.h.
+- del_timer(), del_timer_sync() and from_timer() are timer_delete(),
+  timer_delete_sync() and timer_container_of().
+- hrtimer_init() and the assignment of the callback are
+  hrtimer_setup().
+- set_memory_uc() and set_memory_wb() need linux/set_memory.h.
+- struct thermal_zone_device is private to the thermal core;
+  thermal_zone_device_priv() and thermal_zone_device_type() read the
+  driver data and the name of a zone.
+- mtlkinc.h selected the Topaz platform for every kernel from 6.6 on.
+  Remove that; CONFIG_SOC_LGM selects the LGM platform as on the 5.15
+  vendor kernel.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user.c
+@@ -37,7 +37,7 @@
+ #include <linux/if_arp.h>
+ #include <linux/inet.h>
+ #include <net/iw_handler.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <net/cfg80211.h>
+ #include <net/mac80211.h>
+ 
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlkinc.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlkinc.h
+@@ -197,10 +197,6 @@ typedef uint16      K_MSG_TYPE;
+ /* #define MTLK_LGM_PLATFORM_FPGA */
+ #endif
+ 
+-/* TODO: Replace with Topaz CFLAG when available */
+-#if LINUX_VERSION_IS_GEQ(6,6,0)
+-#define MTLK_TOPAZ_PLATFORM
+-#endif
+ /* CONFIG_TARGET_arm_a55_haps */
+ #ifdef CONFIG_TOPAZ_PLATFORM_FPGA
+ #define MTLK_TOPAZ_PLATFORM_FPGA
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_defs.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_defs.c
+@@ -20,7 +20,7 @@
+ static void
+ __mtlk_osal_timer_clb (struct timer_list *t)
+ {
+-  mtlk_osal_timer_t *timer = from_timer(timer, t, os_timer);
++  mtlk_osal_timer_t *timer = timer_container_of(timer, t, os_timer);
+   uint32             msec  = 0;
+ 
+   mtlk_osal_lock_acquire(&timer->sync_lock);
+@@ -101,10 +101,10 @@ _mtlk_osal_timer_cancel (mtlk_osal_timer
+ {
+   timer->stop = TRUE; /* Mark timer stopped */
+   timer->cancelled = TRUE;
+-  if (del_timer(&timer->os_timer)) {
+-    /* del_timer_sync (and del_timer) returns whether it has 
+-     * deactivated a pending timer or not. (ie. del_timer() 
+-     * of an inactive timer returns 0, del_timer() of an
++  if (timer_delete(&timer->os_timer)) {
++    /* timer_delete_sync (and timer_delete) returns whether it has 
++     * deactivated a pending timer or not. (ie. timer_delete() 
++     * of an inactive timer returns 0, timer_delete() of an
+      * active timer returns 1.)
+      * So, we're releasing RMLock for active (set) timers only.
+      */
+@@ -120,10 +120,10 @@ _mtlk_osal_timer_cancel_sync (mtlk_osal_
+   timer->stop = TRUE; /* Mark timer stopped */
+   timer->cancelled = TRUE;
+   mtlk_osal_lock_release(&timer->sync_lock);
+-  if (del_timer_sync(&timer->os_timer)) {
+-    /* del_timer_sync (and del_timer) returns whether it has 
+-     * deactivated a pending timer or not. (ie. del_timer() 
+-     * of an inactive timer returns 0, del_timer() of an
++  if (timer_delete_sync(&timer->os_timer)) {
++    /* timer_delete_sync (and timer_delete) returns whether it has 
++     * deactivated a pending timer or not. (ie. timer_delete() 
++     * of an inactive timer returns 0, timer_delete() of an
+      * active timer returns 1.)
+      * So, we're releasing RMLock for active (set) timers only.
+      */
+@@ -192,8 +192,7 @@ _mtlk_osal_hrtimer_init (mtlk_osal_hrtim
+   mtlk_rmlock_init(&timer->rmlock);
+   mtlk_rmlock_acquire(&timer->rmlock); /* Acquire RM Lock initially */
+   mtlk_osal_lock_init(&timer->sync_lock);
+-  hrtimer_init(&timer->hr_timer, CLOCK_MONOTONIC, (enum hrtimer_mode)mode);
+-  timer->hr_timer.function = __mtlk_osal_hrtimer_hw_interrupt_clb;
++  hrtimer_setup(&timer->hr_timer, __mtlk_osal_hrtimer_hw_interrupt_clb, CLOCK_MONOTONIC, (enum hrtimer_mode)mode);
+ 
+   timer->clb               = clb;
+   timer->clb_usr_data      = clb_usr_data;
+@@ -227,8 +226,8 @@ _mtlk_osal_hrtimer_cancel (mtlk_osal_hrt
+   timer->cancelled = TRUE;
+   if (hrtimer_try_to_cancel(&timer->hr_timer)) {
+     /* hrtimer_try_to_cancel returns whether it has
+-     * deactivated a pending timer or not. (ie. del_timer()
+-     * of an inactive timer returns 0, del_timer() of an
++     * deactivated a pending timer or not. (ie. timer_delete()
++     * of an inactive timer returns 0, timer_delete() of an
+      * active timer returns 1.)
+      * So, we're releasing RMLock for active (set) timers only.
+      */
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_osdep_defs.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/osal_osdep_defs.h
+@@ -45,6 +45,7 @@
+ #if LINUX_VERSION_IS_GEQ(5,9,0)
+ #ifdef CONFIG_DMA_MIXCOHERENT
+ #include <linux/dma-map-ops.h>
++#include <linux/set_memory.h>
+ #endif /* CONFIG_DMA_MIXCOHERENT */
+ #endif /* LINUX_VERSION_IS_GEQ */
+ #include  <linux/if_arp.h>
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_thermal.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_thermal.c
+@@ -105,7 +105,7 @@ wave_thermal_zone_get_temp (struct therm
+     ELOG_PP("Thermal: Invalid input params, dev %p temperature %p", dev, temperature);
+     return _mtlk_df_mtlk_to_linux_error_code(MTLK_ERR_PARAMS);
+   }
+-  radio = (wave_radio_t*) dev->devdata;
++  radio = (wave_radio_t*) thermal_zone_device_priv(dev);
+ #endif
+   wave_band = wave_radio_band_get(radio);
+   radio_idx = wave_radio_id_get(radio);
+@@ -526,7 +526,7 @@ _wave_thermal_cooling_device_register (m
+   struct wave_thermal *thermal = wave_radio_get_thermal_mgmt_data(radio);
+ 
+   ILOG1_D("Thermal: Band-%d Register cooling device", wave_radio_band_get(radio));
+-  mtlk_snprintf(dev_name, sizeof(dev_name), "cdev-%s", thermal->tzd->type);
++  mtlk_snprintf(dev_name, sizeof(dev_name), "cdev-%s", thermal_zone_device_type(thermal->tzd));
+   thermal->cd = thermal_of_cooling_device_register(pdev->dev.of_node,
+       dev_name, radio, &wave_cooling_ops);
+   if (IS_ERR(thermal->cd)) {
+@@ -555,7 +555,7 @@ _wave_thermal_set_cooling_props(struct w
+ 
+   thermal->cooling_state_params = mtlk_osal_mem_alloc(sizeof(cooling_method_t) * max_cooling_state, WAVE_MEM_TAG_THERMAL);
+   if (!thermal->cooling_state_params) {
+-    ELOG_S("Thermal: Unable to allocate cooling state param for tzd %s", thermal->tzd->type);
++    ELOG_S("Thermal: Unable to allocate cooling state param for tzd %s", thermal_zone_device_type(thermal->tzd));
+     return MTLK_ERR_NO_MEM;
+   }
+   memset(thermal->cooling_state_params, 0, sizeof(cooling_method_t) * max_cooling_state);

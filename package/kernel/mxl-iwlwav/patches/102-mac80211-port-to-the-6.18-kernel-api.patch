@@ -1,0 +1,730 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] mac80211: port to the 6.18 kernel API
+
+- asm/unaligned.h is linux/unaligned.h.
+- del_timer(), del_timer_sync() and from_timer() are timer_delete(),
+  timer_delete_sync() and timer_container_of().
+- debugfs_rename() is debugfs_change_name().
+- no_llseek is gone; a file without llseek already returns -ESPIPE.
+- The tx flag SKBTX_WIFI_STATUS is gone; sk_requests_wifi_status()
+  reads the socket flag.
+- The drop reason subsystem SKB_DROP_REASON_SUBSYS_MAC80211_MONITOR is
+  gone. The frames of that class must still reach the cooked monitor
+  interfaces, so keep the class and number it inside the subsystem
+  SKB_DROP_REASON_SUBSYS_MAC80211_UNUSABLE, from MAC80211_DROP_MONITOR
+  on. RX_RES_IS_UNUSABLE() excludes that range and one name table
+  serves both classes.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -22,7 +22,7 @@
+ #include <net/cfg80211.h>
+ #include <net/codel.h>
+ #include <net/ieee80211_radiotap.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ /**
+  * DOC: Introduction
+--- a/net/mac80211/agg-rx.c
++++ b/net/mac80211/agg-rx.c
+@@ -103,13 +103,13 @@ void ___ieee80211_stop_rx_ba_session(str
+ 	if (!tid_rx)
+ 		return;
+ 
+-	del_timer_sync(&tid_rx->session_timer);
++	timer_delete_sync(&tid_rx->session_timer);
+ 
+ 	/* make sure ieee80211_sta_reorder_release() doesn't re-arm the timer */
+ 	spin_lock_bh(&tid_rx->reorder_lock);
+ 	tid_rx->removed = true;
+ 	spin_unlock_bh(&tid_rx->reorder_lock);
+-	del_timer_sync(&tid_rx->reorder_timer);
++	timer_delete_sync(&tid_rx->reorder_timer);
+ 
+ 	call_rcu(&tid_rx->rcu_head, ieee80211_free_tid_rx);
+ }
+@@ -151,7 +151,7 @@ EXPORT_SYMBOL(ieee80211_stop_rx_ba_sessi
+  */
+ static void sta_rx_agg_session_timer_expired(struct timer_list *t)
+ {
+-	struct tid_ampdu_rx *tid_rx = from_timer(tid_rx, t, session_timer);
++	struct tid_ampdu_rx *tid_rx = timer_container_of(tid_rx, t, session_timer);
+ 	struct sta_info *sta = tid_rx->sta;
+ 	u8 tid = tid_rx->tid;
+ 	unsigned long timeout;
+@@ -171,7 +171,7 @@ static void sta_rx_agg_session_timer_exp
+ 
+ static void sta_rx_agg_reorder_timer_expired(struct timer_list *t)
+ {
+-	struct tid_ampdu_rx *tid_rx = from_timer(tid_rx, t, reorder_timer);
++	struct tid_ampdu_rx *tid_rx = timer_container_of(tid_rx, t, reorder_timer);
+ 
+ 	rcu_read_lock();
+ 	ieee80211_release_reorder_timeout(tid_rx->sta, tid_rx->tid);
+--- a/net/mac80211/agg-tx.c
++++ b/net/mac80211/agg-tx.c
+@@ -370,8 +370,8 @@ int ___ieee80211_stop_tx_ba_session(stru
+ 	ht_dbg(sta->sdata, "Tx BA session stop requested for %pM tid %u\n",
+ 	       sta->sta.addr, tid);
+ 
+-	del_timer_sync(&tid_tx->addba_resp_timer);
+-	del_timer_sync(&tid_tx->session_timer);
++	timer_delete_sync(&tid_tx->addba_resp_timer);
++	timer_delete_sync(&tid_tx->session_timer);
+ 
+ 	/*
+ 	 * After this packets are no longer handed right through
+@@ -430,7 +430,7 @@ int ___ieee80211_stop_tx_ba_session(stru
+  */
+ static void sta_addba_resp_timer_expired(struct timer_list *t)
+ {
+-	struct tid_ampdu_tx *tid_tx = from_timer(tid_tx, t, addba_resp_timer);
++	struct tid_ampdu_tx *tid_tx = timer_container_of(tid_tx, t, addba_resp_timer);
+ 	struct sta_info *sta = tid_tx->sta;
+ 	u8 tid = tid_tx->tid;
+ 
+@@ -581,7 +581,7 @@ EXPORT_SYMBOL(ieee80211_refresh_tx_agg_s
+  */
+ static void sta_tx_agg_session_timer_expired(struct timer_list *t)
+ {
+-	struct tid_ampdu_tx *tid_tx = from_timer(tid_tx, t, session_timer);
++	struct tid_ampdu_tx *tid_tx = timer_container_of(tid_tx, t, session_timer);
+ 	struct sta_info *sta = tid_tx->sta;
+ 	u8 tid = tid_tx->tid;
+ 	unsigned long timeout;
+@@ -1002,7 +1002,7 @@ void ieee80211_process_addba_resp(struct
+ 		goto out;
+ 	}
+ 
+-	del_timer_sync(&tid_tx->addba_resp_timer);
++	timer_delete_sync(&tid_tx->addba_resp_timer);
+ 
+ 	ht_dbg(sta->sdata, "switched off addBA timer for %pM tid %d\n",
+ 	       sta->sta.addr, tid);
+--- a/net/mac80211/debugfs_netdev.c
++++ b/net/mac80211/debugfs_netdev.c
+@@ -931,7 +931,7 @@ void ieee80211_debugfs_rename_netdev(str
+ 		return;
+ 
+ 	sprintf(buf, "netdev:%s", sdata->name);
+-	debugfs_rename(dir->d_parent, dir, dir->d_parent, buf);
++	debugfs_change_name(dir, "%s", buf);
+ }
+ 
+ void ieee80211_link_debugfs_add(struct ieee80211_link_data *link)
+--- a/net/mac80211/drop.h
++++ b/net/mac80211/drop.h
+@@ -11,6 +11,8 @@
+ 
+ typedef unsigned int __bitwise ieee80211_rx_result;
+ 
++#define MAC80211_DROP_MONITOR	0x100
++
+ #define MAC80211_DROP_REASONS_MONITOR(R)	\
+ 	R(RX_DROP_M_UNEXPECTED_4ADDR_FRAME)	\
+ 	R(RX_DROP_M_BAD_BCN_KEYIDX)		\
+@@ -32,8 +34,8 @@ enum ___mac80211_drop_reason {
+ 	___RX_QUEUED	= SKB_NOT_DROPPED_YET,
+ 
+ #define ENUM(x) ___ ## x,
+-	___RX_DROP_MONITOR = SKB_DROP_REASON_SUBSYS_MAC80211_MONITOR <<
+-		SKB_DROP_REASON_SUBSYS_SHIFT,
++	___RX_DROP_MONITOR = (SKB_DROP_REASON_SUBSYS_MAC80211_UNUSABLE <<
++		SKB_DROP_REASON_SUBSYS_SHIFT) | MAC80211_DROP_MONITOR,
+ 	MAC80211_DROP_REASONS_MONITOR(ENUM)
+ 
+ 	___RX_DROP_UNUSABLE = SKB_DROP_REASON_SUBSYS_MAC80211_UNUSABLE <<
+@@ -54,6 +56,7 @@ enum mac80211_drop_reason {
+ };
+ 
+ #define RX_RES_IS_UNUSABLE(result)	\
+-	(((__force u32)(result) & SKB_DROP_REASON_SUBSYS_MASK) == ___RX_DROP_UNUSABLE)
++	(((__force u32)(result) &				\
++	  (SKB_DROP_REASON_SUBSYS_MASK | MAC80211_DROP_MONITOR)) == ___RX_DROP_UNUSABLE)
+ 
+ #endif /* MAC80211_DROP_H */
+--- a/net/mac80211/ibss.c
++++ b/net/mac80211/ibss.c
+@@ -1722,7 +1722,7 @@ void ieee80211_ibss_work(struct ieee8021
+ static void ieee80211_ibss_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.ibss.timer);
++		timer_container_of(sdata, t, u.ibss.timer);
+ 
+ 	wiphy_work_queue(sdata->local->hw.wiphy, &sdata->work);
+ }
+@@ -1885,7 +1885,7 @@ int ieee80211_ibss_leave(struct ieee8021
+ 
+ 	skb_queue_purge(&sdata->skb_queue);
+ 
+-	del_timer_sync(&sdata->u.ibss.timer);
++	timer_delete_sync(&sdata->u.ibss.timer);
+ 
+ 	return 0;
+ }
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -530,7 +530,7 @@ static void ieee80211_do_stop(struct iee
+ 		netif_addr_unlock_bh(sdata->dev);
+ 	}
+ 
+-	del_timer_sync(&local->dynamic_ps_timer);
++	timer_delete_sync(&local->dynamic_ps_timer);
+ 	cancel_work_sync(&local->dynamic_ps_enable_work);
+ 
+ 	cancel_work_sync(&sdata->recalc_smps);
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -22,7 +22,7 @@
+ #include <linux/slab.h>
+ #include <linux/export.h>
+ #include <net/mac80211.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include "ieee80211_i.h"
+ #include "driver-ops.h"
+ #include "debugfs_key.h"
+--- a/net/mac80211/led.c
++++ b/net/mac80211/led.c
+@@ -257,7 +257,7 @@ static unsigned long tpt_trig_traffic(st
+ 
+ static void tpt_trig_timer(struct timer_list *t)
+ {
+-	struct tpt_led_trigger *tpt_trig = from_timer(tpt_trig, t, timer);
++	struct tpt_led_trigger *tpt_trig = timer_container_of(tpt_trig, t, timer);
+ 	struct ieee80211_local *local = tpt_trig->local;
+ 	unsigned long on, off, tpt;
+ 	int i;
+@@ -342,7 +342,7 @@ static void ieee80211_stop_tpt_led_trig(
+ 		return;
+ 
+ 	tpt_trig->running = false;
+-	del_timer_sync(&tpt_trig->timer);
++	timer_delete_sync(&tpt_trig->timer);
+ 
+ 	led_trigger_event(&local->tpt_led, LED_OFF);
+ }
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -1622,20 +1622,12 @@ void ieee80211_free_hw(struct ieee80211_
+ EXPORT_SYMBOL(ieee80211_free_hw);
+ 
+ #if LINUX_VERSION_IS_GEQ(6,0,0)
+-static const char * const drop_reasons_monitor[] = {
+-#define V(x)	#x,
+-	[0] = "RX_DROP_MONITOR",
+-	MAC80211_DROP_REASONS_MONITOR(V)
+-};
+-
+-static struct drop_reason_list drop_reason_list_monitor = {
+-	.reasons = drop_reasons_monitor,
+-	.n_reasons = ARRAY_SIZE(drop_reasons_monitor),
+-};
+-
+ static const char * const drop_reasons_unusable[] = {
++#define V(x)	#x,
+ 	[0] = "RX_DROP_UNUSABLE",
+ 	MAC80211_DROP_REASONS_UNUSABLE(V)
++	[MAC80211_DROP_MONITOR] = "RX_DROP_MONITOR",
++	MAC80211_DROP_REASONS_MONITOR(V)
+ #undef V
+ };
+ 
+@@ -1663,8 +1655,6 @@ static int __init ieee80211_init(void)
+ 		goto err_netdev;
+ 
+ #if LINUX_VERSION_IS_GEQ(6,0,0)
+-	drop_reasons_register_subsys(SKB_DROP_REASON_SUBSYS_MAC80211_MONITOR,
+-				     &drop_reason_list_monitor);
+ 	drop_reasons_register_subsys(SKB_DROP_REASON_SUBSYS_MAC80211_UNUSABLE,
+ 				     &drop_reason_list_unusable);
+ 
+@@ -1685,7 +1675,6 @@ static void __exit ieee80211_exit(void)
+ 	ieee80211_iface_exit();
+ 
+ #if LINUX_VERSION_IS_GEQ(6,0,0)
+-	drop_reasons_unregister_subsys(SKB_DROP_REASON_SUBSYS_MAC80211_MONITOR);
+ 	drop_reasons_unregister_subsys(SKB_DROP_REASON_SUBSYS_MAC80211_UNUSABLE);
+ #endif
+ 
+--- a/net/mac80211/mesh.c
++++ b/net/mac80211/mesh.c
+@@ -7,7 +7,7 @@
+  */
+ 
+ #include <linux/slab.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include "ieee80211_i.h"
+ #include "mesh.h"
+ #include "wme.h"
+@@ -39,7 +39,7 @@ void ieee80211s_stop(void)
+ static void ieee80211_mesh_housekeeping_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.mesh.housekeeping_timer);
++		timer_container_of(sdata, t, u.mesh.housekeeping_timer);
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct ieee80211_if_mesh *ifmsh = &sdata->u.mesh;
+ 
+@@ -701,7 +701,7 @@ int mesh_add_eht_oper_ie(struct ieee8021
+ static void ieee80211_mesh_path_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.mesh.mesh_path_timer);
++		timer_container_of(sdata, t, u.mesh.mesh_path_timer);
+ 
+ 	wiphy_work_queue(sdata->local->hw.wiphy, &sdata->work);
+ }
+@@ -709,7 +709,7 @@ static void ieee80211_mesh_path_timer(st
+ static void ieee80211_mesh_path_root_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.mesh.mesh_path_root_timer);
++		timer_container_of(sdata, t, u.mesh.mesh_path_root_timer);
+ 	struct ieee80211_if_mesh *ifmsh = &sdata->u.mesh;
+ 
+ 	set_bit(MESH_WORK_ROOT, &ifmsh->wrkq_flags);
+@@ -724,7 +724,7 @@ void ieee80211_mesh_root_setup(struct ie
+ 	else {
+ 		clear_bit(MESH_WORK_ROOT, &ifmsh->wrkq_flags);
+ 		/* stop running timer */
+-		del_timer_sync(&ifmsh->mesh_path_root_timer);
++		timer_delete_sync(&ifmsh->mesh_path_root_timer);
+ 	}
+ }
+ 
+@@ -1257,9 +1257,9 @@ void ieee80211_stop_mesh(struct ieee8021
+ 	local->total_ps_buffered -= skb_queue_len(&ifmsh->ps.bc_buf);
+ 	skb_queue_purge(&ifmsh->ps.bc_buf);
+ 
+-	del_timer_sync(&sdata->u.mesh.housekeeping_timer);
+-	del_timer_sync(&sdata->u.mesh.mesh_path_root_timer);
+-	del_timer_sync(&sdata->u.mesh.mesh_path_timer);
++	timer_delete_sync(&sdata->u.mesh.housekeeping_timer);
++	timer_delete_sync(&sdata->u.mesh.mesh_path_root_timer);
++	timer_delete_sync(&sdata->u.mesh.mesh_path_timer);
+ 
+ 	/* clear any mesh work (for next join) we may have accrued */
+ 	ifmsh->wrkq_flags = 0;
+--- a/net/mac80211/mesh_hwmp.c
++++ b/net/mac80211/mesh_hwmp.c
+@@ -7,7 +7,7 @@
+ 
+ #include <linux/slab.h>
+ #include <linux/etherdevice.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include "wme.h"
+ #include "mesh.h"
+ 
+@@ -1288,7 +1288,7 @@ int mesh_nexthop_lookup(struct ieee80211
+ 
+ void mesh_path_timer(struct timer_list *t)
+ {
+-	struct mesh_path *mpath = from_timer(mpath, t, timer);
++	struct mesh_path *mpath = timer_container_of(mpath, t, timer);
+ 	struct ieee80211_sub_if_data *sdata = mpath->sdata;
+ 	int ret;
+ 
+--- a/net/mac80211/mesh_plink.c
++++ b/net/mac80211/mesh_plink.c
+@@ -407,7 +407,7 @@ u64 mesh_plink_deactivate(struct sta_inf
+ 	}
+ 	spin_unlock_bh(&sta->mesh->plink_lock);
+ 	if (!sdata->u.mesh.user_mpm)
+-		del_timer_sync(&sta->mesh->plink_timer);
++		timer_delete_sync(&sta->mesh->plink_timer);
+ 	mesh_path_flush_by_nexthop(sta);
+ 
+ 	/* make sure no readers can access nexthop sta from here on */
+@@ -647,7 +647,7 @@ out:
+ 
+ void mesh_plink_timer(struct timer_list *t)
+ {
+-	struct mesh_sta *mesh = from_timer(mesh, t, plink_timer);
++	struct mesh_sta *mesh = timer_container_of(mesh, t, plink_timer);
+ 	struct sta_info *sta;
+ 	u16 reason = 0;
+ 	struct ieee80211_sub_if_data *sdata;
+@@ -656,7 +656,7 @@ void mesh_plink_timer(struct timer_list
+ 
+ 	/*
+ 	 * This STA is valid because sta_info_destroy() will
+-	 * del_timer_sync() this timer after having made sure
++	 * timer_delete_sync() this timer after having made sure
+ 	 * it cannot be readded (by deleting the plink.)
+ 	 */
+ 	sta = mesh->plink_sta;
+@@ -679,7 +679,7 @@ void mesh_plink_timer(struct timer_list
+ 		return;
+ 	}
+ 
+-	/* del_timer() and handler may race when entering these states */
++	/* timer_delete() and handler may race when entering these states */
+ 	if (sta->mesh->plink_state == NL80211_PLINK_LISTEN ||
+ 	    sta->mesh->plink_state == NL80211_PLINK_ESTAB) {
+ 		mpl_dbg(sta->sdata,
+@@ -725,7 +725,7 @@ void mesh_plink_timer(struct timer_list
+ 		break;
+ 	case NL80211_PLINK_HOLDING:
+ 		/* holding timer */
+-		del_timer(&sta->mesh->plink_timer);
++		timer_delete(&sta->mesh->plink_timer);
+ 		mesh_plink_fsm_restart(sta);
+ 		break;
+ 	default:
+@@ -838,7 +838,7 @@ static u64 mesh_plink_establish(struct i
+ 	struct mesh_config *mshcfg = &sdata->u.mesh.mshcfg;
+ 	u64 changed = 0;
+ 
+-	del_timer(&sta->mesh->plink_timer);
++	timer_delete(&sta->mesh->plink_timer);
+ 	sta->mesh->plink_state = NL80211_PLINK_ESTAB;
+ 	changed |= mesh_plink_inc_estab_count(sdata);
+ 	changed |= mesh_set_ht_prot_mode(sdata);
+@@ -965,7 +965,7 @@ static u64 mesh_plink_fsm(struct ieee802
+ 	case NL80211_PLINK_HOLDING:
+ 		switch (event) {
+ 		case CLS_ACPT:
+-			del_timer(&sta->mesh->plink_timer);
++			timer_delete(&sta->mesh->plink_timer);
+ 			mesh_plink_fsm_restart(sta);
+ 			break;
+ 		case OPN_ACPT:
+--- a/net/mac80211/michael.c
++++ b/net/mac80211/michael.c
+@@ -6,7 +6,7 @@
+ #include <linux/types.h>
+ #include <linux/bitops.h>
+ #include <linux/ieee80211.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ #include "michael.h"
+ 
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -23,7 +23,7 @@
+ #include <linux/slab.h>
+ #include <linux/export.h>
+ #include <net/mac80211.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ #include "ieee80211_i.h"
+ #include "driver-ops.h"
+@@ -2353,7 +2353,7 @@ static void ieee80211_change_ps(struct i
+ 	} else if (conf->flags & IEEE80211_CONF_PS) {
+ 		conf->flags &= ~IEEE80211_CONF_PS;
+ 		ieee80211_hw_config(local, IEEE80211_CONF_CHANGE_PS);
+-		del_timer_sync(&local->dynamic_ps_timer);
++		timer_delete_sync(&local->dynamic_ps_timer);
+ 		cancel_work_sync(&local->dynamic_ps_enable_work);
+ 	}
+ }
+@@ -2539,7 +2539,7 @@ void ieee80211_dynamic_ps_enable_work(st
+ 
+ void ieee80211_dynamic_ps_timer(struct timer_list *t)
+ {
+-	struct ieee80211_local *local = from_timer(local, t, dynamic_ps_timer);
++	struct ieee80211_local *local = timer_container_of(local, t, dynamic_ps_timer);
+ 
+ 	ieee80211_queue_work(&local->hw, &local->dynamic_ps_enable_work);
+ }
+@@ -3146,7 +3146,7 @@ static void ieee80211_set_disassoc(struc
+ 
+ 	sdata->deflink.ap_power_level = IEEE80211_UNSET_POWER_LEVEL;
+ 
+-	del_timer_sync(&local->dynamic_ps_timer);
++	timer_delete_sync(&local->dynamic_ps_timer);
+ 	cancel_work_sync(&local->dynamic_ps_enable_work);
+ 
+ 	/* Disable ARP filtering */
+@@ -3166,9 +3166,9 @@ static void ieee80211_set_disassoc(struc
+ 	/* disassociated - set to defaults now */
+ 	ieee80211_set_wmm_default(&sdata->deflink, false, false);
+ 
+-	del_timer_sync(&sdata->u.mgd.conn_mon_timer);
+-	del_timer_sync(&sdata->u.mgd.bcn_mon_timer);
+-	del_timer_sync(&sdata->u.mgd.timer);
++	timer_delete_sync(&sdata->u.mgd.conn_mon_timer);
++	timer_delete_sync(&sdata->u.mgd.bcn_mon_timer);
++	timer_delete_sync(&sdata->u.mgd.timer);
+ 
+ 	sdata->vif.bss_conf.dtim_period = 0;
+ 	sdata->vif.bss_conf.beacon_rate = NULL;
+@@ -3666,7 +3666,7 @@ static void ieee80211_destroy_auth_data(
+ 		 * running is the timeout for the authentication response which
+ 		 * which is not relevant anymore.
+ 		 */
+-		del_timer_sync(&sdata->u.mgd.timer);
++		timer_delete_sync(&sdata->u.mgd.timer);
+ 		sta_info_destroy_addr(sdata, auth_data->ap_addr);
+ 
+ 		/* other links are destroyed */
+@@ -3707,7 +3707,7 @@ static void ieee80211_destroy_assoc_data
+ 		 * running is the timeout for the association response which
+ 		 * which is not relevant anymore.
+ 		 */
+-		del_timer_sync(&sdata->u.mgd.timer);
++		timer_delete_sync(&sdata->u.mgd.timer);
+ 		sta_info_destroy_addr(sdata, assoc_data->ap_addr);
+ 
+ 		sdata->deflink.u.mgd.conn_flags = 0;
+@@ -6620,7 +6620,7 @@ out:
+ static void ieee80211_sta_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.mgd.timer);
++		timer_container_of(sdata, t, u.mgd.timer);
+ 
+ 	wiphy_work_queue(sdata->local->hw.wiphy, &sdata->work);
+ }
+@@ -6917,7 +6917,7 @@ void ieee80211_sta_work(struct ieee80211
+ static void ieee80211_sta_bcn_mon_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.mgd.bcn_mon_timer);
++		timer_container_of(sdata, t, u.mgd.bcn_mon_timer);
+ 
+ 	if (WARN_ON(ieee80211_vif_is_mld(&sdata->vif)))
+ 		return;
+@@ -6937,7 +6937,7 @@ static void ieee80211_sta_bcn_mon_timer(
+ static void ieee80211_sta_conn_mon_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.mgd.conn_mon_timer);
++		timer_container_of(sdata, t, u.mgd.conn_mon_timer);
+ 	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct sta_info *sta;
+@@ -8150,7 +8150,7 @@ void ieee80211_mgd_stop(struct ieee80211
+ 	ifmgd->assoc_req_ies = NULL;
+ 	ifmgd->assoc_req_ies_len = 0;
+ 	spin_unlock_bh(&ifmgd->teardown_lock);
+-	del_timer_sync(&ifmgd->timer);
++	timer_delete_sync(&ifmgd->timer);
+ 	sdata_unlock(sdata);
+ }
+ 
+--- a/net/mac80211/ocb.c
++++ b/net/mac80211/ocb.c
+@@ -16,7 +16,7 @@
+ #include <linux/etherdevice.h>
+ #include <linux/rtnetlink.h>
+ #include <net/mac80211.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ #include "ieee80211_i.h"
+ #include "driver-ops.h"
+@@ -151,7 +151,7 @@ void ieee80211_ocb_work(struct ieee80211
+ static void ieee80211_ocb_housekeeping_timer(struct timer_list *t)
+ {
+ 	struct ieee80211_sub_if_data *sdata =
+-		from_timer(sdata, t, u.ocb.housekeeping_timer);
++		timer_container_of(sdata, t, u.ocb.housekeeping_timer);
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct ieee80211_if_ocb *ifocb = &sdata->u.ocb;
+ 
+@@ -234,7 +234,7 @@ int ieee80211_ocb_leave(struct ieee80211
+ 
+ 	skb_queue_purge(&sdata->skb_queue);
+ 
+-	del_timer_sync(&sdata->u.ocb.housekeeping_timer);
++	timer_delete_sync(&sdata->u.ocb.housekeeping_timer);
+ 	/* If the timer fired while we waited for it, it will have
+ 	 * requeued the work. Now the work will be running again
+ 	 * but will not rearm the timer again because it checks
+--- a/net/mac80211/offchannel.c
++++ b/net/mac80211/offchannel.c
+@@ -30,9 +30,9 @@ static void ieee80211_offchannel_ps_enab
+ 
+ 	/* FIXME: what to do when local->pspolling is true? */
+ 
+-	del_timer_sync(&local->dynamic_ps_timer);
+-	del_timer_sync(&ifmgd->bcn_mon_timer);
+-	del_timer_sync(&ifmgd->conn_mon_timer);
++	timer_delete_sync(&local->dynamic_ps_timer);
++	timer_delete_sync(&ifmgd->bcn_mon_timer);
++	timer_delete_sync(&ifmgd->conn_mon_timer);
+ 
+ 	cancel_work_sync(&local->dynamic_ps_enable_work);
+ 
+--- a/net/mac80211/pm.c
++++ b/net/mac80211/pm.c
+@@ -70,14 +70,14 @@ int __ieee80211_suspend(struct ieee80211
+ 	flush_workqueue(local->workqueue);
+ 
+ 	/* Don't try to run timers while suspended. */
+-	del_timer_sync(&local->sta_cleanup);
++	timer_delete_sync(&local->sta_cleanup);
+ 
+ 	 /*
+ 	 * Note that this particular timer doesn't need to be
+ 	 * restarted at resume.
+ 	 */
+ 	cancel_work_sync(&local->dynamic_ps_enable_work);
+-	del_timer_sync(&local->dynamic_ps_timer);
++	timer_delete_sync(&local->dynamic_ps_timer);
+ 
+ 	local->wowlan = wowlan;
+ 	if (local->wowlan) {
+--- a/net/mac80211/rc80211_minstrel_ht_debugfs.c
++++ b/net/mac80211/rc80211_minstrel_ht_debugfs.c
+@@ -187,7 +187,6 @@ static const struct file_operations mins
+ 	.open = minstrel_ht_stats_open,
+ 	.read = minstrel_stats_read,
+ 	.release = minstrel_stats_release,
+-	.llseek = no_llseek,
+ };
+ 
+ static char *
+@@ -323,7 +322,6 @@ static const struct file_operations mins
+ 	.open = minstrel_ht_stats_csv_open,
+ 	.read = minstrel_stats_read,
+ 	.release = minstrel_stats_release,
+-	.llseek = no_llseek,
+ };
+ 
+ void
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -21,7 +21,7 @@
+ #include <linux/bitops.h>
+ #include <net/mac80211.h>
+ #include <net/ieee80211_radiotap.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ #include "ieee80211_i.h"
+ #include "driver-ops.h"
+@@ -1246,7 +1246,7 @@ static void ieee80211_sta_reorder_releas
+ 				  tid_agg_rx->reorder_time[j] + 1 +
+ 				  HT_RX_REORDER_BUF_TIMEOUT);
+ 	} else {
+-		del_timer(&tid_agg_rx->reorder_timer);
++		timer_delete(&tid_agg_rx->reorder_timer);
+ 	}
+ }
+ 
+@@ -4132,8 +4132,7 @@ static void ieee80211_rx_handlers_result
+ 			rx->link_sta->rx_stats.dropped++;
+ 	}
+ 
+-	if (u32_get_bits((__force u32)res, SKB_DROP_REASON_SUBSYS_MASK) ==
+-			SKB_DROP_REASON_SUBSYS_MAC80211_UNUSABLE) {
++	if (RX_RES_IS_UNUSABLE(res)) {
+ 		kfree_skb_reason(rx->skb, (__force u32)res);
+ 		return;
+ 	}
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -1552,7 +1552,7 @@ int sta_info_destroy_addr_bss(struct iee
+ 
+ static void sta_info_cleanup(struct timer_list *t)
+ {
+-	struct ieee80211_local *local = from_timer(local, t, sta_cleanup);
++	struct ieee80211_local *local = timer_container_of(local, t, sta_cleanup);
+ 	struct sta_info *sta;
+ 	bool timer_needed = false;
+ 
+@@ -1596,7 +1596,7 @@ int sta_info_init(struct ieee80211_local
+ 
+ void sta_info_stop(struct ieee80211_local *local)
+ {
+-	del_timer_sync(&local->sta_cleanup);
++	timer_delete_sync(&local->sta_cleanup);
+ 	rhltable_destroy(&local->sta_hash);
+ 	rhltable_destroy(&local->link_sta_hash);
+ }
+--- a/net/mac80211/status.c
++++ b/net/mac80211/status.c
+@@ -11,7 +11,7 @@
+ #include <linux/export.h>
+ #include <linux/etherdevice.h>
+ #include <net/mac80211.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include "ieee80211_i.h"
+ #include "rate.h"
+ #include "mesh.h"
+--- a/net/mac80211/tkip.c
++++ b/net/mac80211/tkip.c
+@@ -9,7 +9,7 @@
+ #include <linux/types.h>
+ #include <linux/netdevice.h>
+ #include <linux/export.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ #include <net/mac80211.h>
+ #include "driver-ops.h"
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -24,7 +24,7 @@
+ #include <net/mac80211.h>
+ #include <net/codel.h>
+ #include <net/codel_impl.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <net/fq_impl.h>
+ #if LINUX_VERSION_IS_GEQ(6,0,0)
+ #include <net/gso.h>
+@@ -2886,8 +2886,8 @@ static struct sk_buff *ieee80211_build_h
+ 		goto free;
+ 	}
+ 
+-	if (unlikely(!multicast && ((skb->sk &&
+-		     skb_shinfo(skb)->tx_flags & SKBTX_WIFI_STATUS) ||
++	if (unlikely(!multicast &&
++		     (sk_requests_wifi_status(skb->sk) ||
+ 		     ctrl_flags & IEEE80211_TX_CTL_REQ_TX_STATUS)))
+ 		info_id = ieee80211_store_ack_skb(local, skb, &info_flags,
+ 						  cookie);
+@@ -3783,7 +3783,7 @@ static bool ieee80211_xmit_fast(struct i
+ 		return false;
+ 
+ 	/* don't handle TX status request here either */
+-	if (skb->sk && skb_shinfo(skb)->tx_flags & SKBTX_WIFI_STATUS)
++	if (sk_requests_wifi_status(skb->sk))
+ 		return false;
+ 
+ 	if (hdr->frame_control & cpu_to_le16(IEEE80211_STYPE_QOS_DATA)) {
+@@ -4666,8 +4666,7 @@ static void ieee80211_8023_xmit(struct i
+ 			memcpy(IEEE80211_SKB_CB(seg), info, sizeof(*info));
+ 	}
+ 
+-	if (unlikely(skb->sk &&
+-		     skb_shinfo(skb)->tx_flags & SKBTX_WIFI_STATUS))
++	if (unlikely(sk_requests_wifi_status(skb->sk)))
+ 		info->ack_frame_id = ieee80211_store_ack_skb(local, skb,
+ 							     &info->flags, NULL);
+ 
+--- a/net/mac80211/wep.c
++++ b/net/mac80211/wep.c
+@@ -15,7 +15,7 @@
+ #include <linux/mm.h>
+ #include <linux/scatterlist.h>
+ #include <linux/slab.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ #include <net/mac80211.h>
+ #include "ieee80211_i.h"
+--- a/net/mac80211/wpa.c
++++ b/net/mac80211/wpa.c
+@@ -12,7 +12,7 @@
+ #include <linux/compiler.h>
+ #include <linux/ieee80211.h>
+ #include <linux/gfp.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <net/mac80211.h>
+ #include <crypto/aes.h>
+ #if LINUX_VERSION_IS_GEQ(6,0,0)

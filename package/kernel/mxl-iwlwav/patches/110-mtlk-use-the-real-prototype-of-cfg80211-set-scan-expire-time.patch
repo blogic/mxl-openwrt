@@ -1,0 +1,29 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iwlwav: mtlk: use the real prototype of cfg80211_set_scan_expire_time()
+
+cfg80211 defines cfg80211_set_scan_expire_time(struct wiphy *, unsigned
+long). The driver declared it by hand with a uint32 argument, so the
+callee read a 64-bit register of which the caller set 32 bits. Declare
+the function in cfg80211.h and remove the declaration of the driver.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/cfg80211.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/cfg80211.c
+@@ -47,7 +47,6 @@ extern const struct ieee80211_regdomain
+ extern const struct ieee80211_regdomain *get_wiphy_regdom(struct wiphy *wiphy);
+ 
+ struct workqueue_struct *cfg80211_get_cfg80211_wq(void);
+-void cfg80211_set_scan_expire_time(struct wiphy *wiphy, uint32 time);
+ uint32 cfg80211_get_scan_expire_time(struct wiphy *wiphy);
+ 
+ struct _wv_cfg80211_t
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -9472,4 +9472,6 @@ static inline int cfg80211_ml_chan_switc
+                                         notify_flag);
+ }
+ 
++void cfg80211_set_scan_expire_time(struct wiphy *wiphy, unsigned long time);
++
+ #endif /* __NET_CFG80211_H */

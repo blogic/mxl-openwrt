@@ -1,0 +1,20 @@
+#!/bin/sh
+
+wlan_calibration_copy() {
+	local part dev
+
+	for part in /sys/class/block/mmcblk0p*; do
+		grep -q '^PARTNAME=calibration_a$' "$part/uevent" 2>/dev/null || continue
+		dev="/dev/${part##*/}"
+	done
+	[ -b "$dev" ] || return 0
+
+	mkdir -p /tmp/wlanconfig /tmp/_calibration
+	mount -t ext4 -o ro "$dev" /tmp/_calibration 2>/dev/null && {
+		cp /tmp/_calibration/cal* /tmp/wlanconfig/ 2>/dev/null
+		umount /tmp/_calibration
+	}
+	rmdir /tmp/_calibration
+}
+
+boot_hook_add preinit_main wlan_calibration_copy

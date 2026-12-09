@@ -1,0 +1,33 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iwlwav: mtlkroot: give every global function a prototype
+
+Linux 6.18 builds with -Wmissing-prototypes and CONFIG_WERROR.
+
+- mtlk_log_set_capwap_conf() has no user outside log_drv.c: static.
+- mtlk_rtlog.h declares mtlk_rtlog_get_wlanif_from_string(), but
+  log_drv.c included it only with CONFIG_WAVE_RTLOG_REMOTE, while it
+  defines and exports the function in every configuration.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/wireless/intel/iwlwav/tools/mtlkroot/log_drv.c
++++ b/drivers/net/wireless/intel/iwlwav/tools/mtlkroot/log_drv.c
+@@ -32,8 +32,8 @@
+ #include "mtlkinc.h"
+ 
+ #include "log_drv.h"
+-#ifdef CONFIG_WAVE_RTLOG_REMOTE
+ #include "mtlk_rtlog.h"
++#ifdef CONFIG_WAVE_RTLOG_REMOTE
+ #include "mtlk_rtlog_app_comm.h"
+ #endif
+ #include "nlmsgs.h"
+@@ -363,7 +363,7 @@ mtlk_log_set_rdebug_conf (int oid, int r
+   }
+ }
+ 
+-void __MTLK_IFUNC
++static void __MTLK_IFUNC
+ mtlk_log_set_capwap_conf (int oid, int capdebug)
+ {
+   int i;

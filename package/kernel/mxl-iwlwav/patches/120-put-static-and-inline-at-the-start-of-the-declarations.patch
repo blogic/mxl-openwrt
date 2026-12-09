@@ -1,0 +1,262 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] iwlwav: put static and inline at the start of the declarations
+
+GCC 15 with the warning set of Linux 6.18 reports "'inline' is not at
+beginning of declaration" and the same for static
+(-Wold-style-declaration), and the driver builds with -Werror.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/beacon_manager.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/beacon_manager.c
+@@ -161,7 +161,7 @@ typedef struct {
+   uint32 mbssid_sub_part_len[MAX_MBSSID_SUB_PARTS];
+ } ml_mbss_critical_update_info_t;
+ 
+-void static _wave_check_and_free_mbssid_buffer (mtlk_hw_t *hw, dma_addr_t *p_mbssid_dma_addr, uint8  **p_mbssid_critical_update, int *p_len)
++static void _wave_check_and_free_mbssid_buffer (mtlk_hw_t *hw, dma_addr_t *p_mbssid_dma_addr, uint8  **p_mbssid_critical_update, int *p_len)
+ {
+   if (!mtlk_hw_type_is_gen7(hw))
+     return;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/core_priv.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/core_priv.h
+@@ -91,7 +91,7 @@ void
+ mtlk_core_pdb_fast_handles_close(mtlk_core_hot_path_param_handles_t handles);
+ 
+ 
+-static mtlk_pdb_handle_t __INLINE
++static __INLINE mtlk_pdb_handle_t
+ mtlk_core_pdb_fast_handle_get(mtlk_core_hot_path_param_handles_t handles, mtlk_core_pdb_handle_id_t core_pdb_id)
+ {
+   MTLK_ASSERT(CORE_DB_LAST_VALUE_ID > core_pdb_id);
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_mmb.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/hw_mmb.h
+@@ -629,7 +629,7 @@ wave_hw_get_ant_num_by_ant_mask (uint32
+   return count_bits_set(ant_mask);
+ }
+ 
+-static BOOL __INLINE
++static __INLINE BOOL
+ mtlk_hw_is_halted (mtlk_hw_state_e hw_state)
+ {
+   return ((hw_state == MTLK_HW_STATE_EXCEPTION) ||
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_ccr_defs.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_ccr_defs.h
+@@ -93,7 +93,7 @@
+     break; \
+   }
+ 
+-static const __INLINE mtlk_ccr_api_t * _mtlk_ccr_api_init(mtlk_ccr_t *ccr, void *bar1)
++static __INLINE const mtlk_ccr_api_t * _mtlk_ccr_api_init(mtlk_ccr_t *ccr, void *bar1)
+ {
+   CARD_SELECTOR_START(ccr->hw_type)
+     IF_CARD_PCIEG6(
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_df_user.c
+@@ -11095,7 +11095,7 @@ mtlk_df_dcdp_handle_frag_wa_ring (mtlk_d
+     return MTLK_ERR_OK; /* TODO: function will return HD's num */
+ }
+ 
+-static int __INLINE
++static __INLINE int
+ _mtlk_df_ui_dp_xmit (struct net_device *ndev, mtlk_core_handle_tx_data_t *data, mtlk_dp_subif_t *tx_subif)
+ {
+   int res;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_param_db.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/mtlk_param_db.h
+@@ -272,7 +272,7 @@ void __MTLK_IFUNC wave_pdb_close(mtlk_pd
+     \return TRUE   Specified flag(s) are set.
+     \return FALSE   Specified flag(s) are not set.
+ */
+-static int __INLINE mtlk_pdb_is_param_flag_set(mtlk_pdb_handle_t handle, uint32 flag) {
++static __INLINE int mtlk_pdb_is_param_flag_set(mtlk_pdb_handle_t handle, uint32 flag) {
+   return !!(handle->flags & flag);
+ }
+ 
+@@ -283,7 +283,7 @@ static int __INLINE mtlk_pdb_is_param_fl
+     \return TRUE   Parameter is of the specified type
+     \return FALSE  Parameter is not of the specified type
+ */
+-static int __INLINE mtlk_pdb_is_param_of_type(mtlk_pdb_handle_t handle, uint32 type) {
++static __INLINE int mtlk_pdb_is_param_of_type(mtlk_pdb_handle_t handle, uint32 type) {
+   return (handle->type == type);
+ }
+ 
+@@ -293,7 +293,7 @@ static int __INLINE mtlk_pdb_is_param_of
+ 
+     \return parameter's value
+ */
+-static int __INLINE mtlk_pdb_fast_get_int(mtlk_pdb_handle_t handle) {
++static __INLINE int mtlk_pdb_fast_get_int(mtlk_pdb_handle_t handle) {
+   MTLK_ASSERT(NULL != handle);
+   MTLK_ASSERT(!mtlk_pdb_is_param_flag_set(handle, PARAM_DB_VALUE_FLAG_UNINITIALIZED));
+   MTLK_ASSERT(mtlk_pdb_is_param_of_type(handle, PARAM_DB_TYPE_INT));
+@@ -313,7 +313,7 @@ static int __INLINE mtlk_pdb_fast_get_in
+     \return MTLK_ERR_BUF_TOO_SMALL   Provided buffer is too small,
+                                      size will be set to needed buffer size (including zero character)
+ */
+-static int __INLINE mtlk_pdb_fast_get_string(mtlk_pdb_handle_t handle, char * value, mtlk_pdb_size_t * size) {
++static __INLINE int mtlk_pdb_fast_get_string(mtlk_pdb_handle_t handle, char * value, mtlk_pdb_size_t * size) {
+   int result = MTLK_ERR_OK;
+ 
+   MTLK_ASSERT(NULL != handle);
+@@ -350,7 +350,7 @@ end:
+     \return 0      if parameter's buffer identical to supplied buffer
+     \return >0      if parameter's buffer greater than supplied buffer
+ */
+-static int __INLINE mtlk_pdb_fast_cmp_binary(mtlk_pdb_handle_t handle, const void * buffer, mtlk_pdb_size_t size) {
++static __INLINE int mtlk_pdb_fast_cmp_binary(mtlk_pdb_handle_t handle, const void * buffer, mtlk_pdb_size_t size) {
+   int result;
+ 
+   MTLK_ASSERT(NULL != handle);
+@@ -381,7 +381,7 @@ static int __INLINE mtlk_pdb_fast_cmp_bi
+     \return MTLK_ERR_OK  Parameter retrieved successfully
+     \return MTLK_ERR_BUF_TOO_SMALL   Provided buffer is too small, size will be set to needed buffer size
+ */
+-static int __INLINE mtlk_pdb_fast_get_binary(mtlk_pdb_handle_t handle, void * buffer, mtlk_pdb_size_t * size) {
++static __INLINE int mtlk_pdb_fast_get_binary(mtlk_pdb_handle_t handle, void * buffer, mtlk_pdb_size_t * size) {
+   int result = MTLK_ERR_OK;
+ 
+   MTLK_ASSERT(NULL != handle);
+@@ -414,7 +414,7 @@ end:
+ 
+     \return MTLK_ERR_OK   Parameter retrieved successfully
+ */
+-static void __INLINE mtlk_pdb_fast_set_int(mtlk_pdb_handle_t handle, uint32 value) {
++static __INLINE void mtlk_pdb_fast_set_int(mtlk_pdb_handle_t handle, uint32 value) {
+   MTLK_ASSERT(NULL != handle);
+   MTLK_ASSERT(!mtlk_pdb_is_param_flag_set(handle, PARAM_DB_VALUE_FLAG_UNINITIALIZED));
+   MTLK_ASSERT(!mtlk_pdb_is_param_flag_set(handle, PARAM_DB_VALUE_FLAG_READONLY));
+@@ -433,7 +433,7 @@ static void __INLINE mtlk_pdb_fast_set_i
+     \return MTLK_ERR_PARAMS   Zero size of the new value
+     \return MTLK_ERR_NO_MEM   Memory allocation failed
+ */
+-static int __INLINE mtlk_pdb_fast_set_string(mtlk_pdb_handle_t handle, const char * value) {
++static __INLINE int mtlk_pdb_fast_set_string(mtlk_pdb_handle_t handle, const char * value) {
+   int result = MTLK_ERR_OK;
+   size_t size;
+ 
+@@ -489,7 +489,7 @@ end:
+     \return MTLK_ERR_PARAMS   Zero size of the new value
+     \return MTLK_ERR_NO_MEM   Memory allocation failed
+ */
+-static int __INLINE mtlk_pdb_fast_set_binary(mtlk_pdb_handle_t handle, const void * buffer, mtlk_pdb_size_t size) {
++static __INLINE int mtlk_pdb_fast_set_binary(mtlk_pdb_handle_t handle, const void * buffer, mtlk_pdb_size_t size) {
+   int result = MTLK_ERR_OK;
+   MTLK_ASSERT(NULL != handle);
+   MTLK_ASSERT(NULL != buffer);
+@@ -534,7 +534,7 @@ end:
+     \param  buffer   Pointer to variable that will receive parameter's value
+ 
+ */
+-static void __INLINE mtlk_pdb_fast_get_mac(mtlk_pdb_handle_t handle, void * buffer) {
++static __INLINE void mtlk_pdb_fast_get_mac(mtlk_pdb_handle_t handle, void * buffer) {
+   MTLK_ASSERT(NULL != handle);
+   MTLK_ASSERT(NULL != buffer);
+   MTLK_ASSERT(!mtlk_pdb_is_param_flag_set(handle, PARAM_DB_VALUE_FLAG_UNINITIALIZED));
+@@ -553,7 +553,7 @@ static void __INLINE mtlk_pdb_fast_get_m
+     \param  handle  Handle to parameter that was opened using wave_pdb_open
+     \param  value   New parameter's value
+ */
+-static void __INLINE mtlk_pdb_fast_set_mac(mtlk_pdb_handle_t handle, const void * buffer) {
++static __INLINE void mtlk_pdb_fast_set_mac(mtlk_pdb_handle_t handle, const void * buffer) {
+   MTLK_ASSERT(NULL != handle);
+   MTLK_ASSERT(NULL != buffer);
+ 
+@@ -576,7 +576,7 @@ static void __INLINE mtlk_pdb_fast_set_m
+     \return 0       if parameter's buffer identical to supplied buffer
+     \return !0      if parameter's buffer non-identical to supplied buffer
+ */
+-static unsigned __INLINE mtlk_pdb_fast_cmp_mac(mtlk_pdb_handle_t handle, const void * buffer) {
++static __INLINE unsigned mtlk_pdb_fast_cmp_mac(mtlk_pdb_handle_t handle, const void * buffer) {
+   unsigned result;
+ 
+   MTLK_ASSERT(NULL != handle);
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/stadb.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/stadb.h
+@@ -1913,7 +1913,7 @@ mtlk_stadb_disconnect_all(sta_db *stadb,
+     mtlk_handle_t usr_ctx,
+     BOOL wait_all_packets_confirmed);
+ 
+-static BOOL __INLINE
++static __INLINE BOOL
+ mtlk_stadb_is_empty(sta_db *stadb)
+ {
+   return stadb->hash_cnt == 0;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_radio.c
++++ b/drivers/net/wireless/intel/iwlwav/wireless/driver/wave_radio.c
+@@ -699,7 +699,7 @@ wave_radio_create_error:
+ }
+ 
+ #ifdef MTLK_WAVE_700
+-static BOOL __INLINE
++static __INLINE BOOL
+ wave_band_is_valid(mtlk_hw_band_e band)
+ {
+   return ((MTLK_HW_BAND_2_4_GHZ == band) ||
+@@ -707,13 +707,13 @@ wave_band_is_valid(mtlk_hw_band_e band)
+           (MTLK_HW_BAND_6_GHZ == band));
+ }
+ 
+-int32 static __INLINE _wave_drv_get_wlan_id_gen7(mtlk_hw_band_e band)
++static __INLINE int32 _wave_drv_get_wlan_id_gen7(mtlk_hw_band_e band)
+ {
+   static const int32 band2wlan_id[MTLK_HW_BAND_MAX] = {WLAN_ID_5G, WLAN_ID_2G, WLAN_ID_6G};
+   return (wave_band_is_valid(band) ? band2wlan_id[band] : WLAN_ID_UNDEF);
+ }
+ 
+-BOOL static __INLINE _wave_drv_is_band_valid(mtlk_hw_band_e band)
++static __INLINE BOOL _wave_drv_is_band_valid(mtlk_hw_band_e band)
+ {
+   return ((MTLK_HW_BAND_5_2_GHZ <= band) && (band <= MTLK_HW_BAND_6_GHZ));
+ }
+--- a/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/mtlk_algorithms.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/mtlk_algorithms.h
+@@ -75,7 +75,7 @@ wave_strcopy (char *dest, const char *sr
+ \retval 0        - source string was truncated.
+ */
+ 
+-int static __INLINE
++static __INLINE int
+ wave_strncopy (char *dest, const char *src, size_t size, ssize_t count)
+ {
+     if (count < 0) return 0;
+--- a/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/mtlk_slid.h
++++ b/drivers/net/wireless/intel/iwlwav/wireless/shared_iwlwav-tools/mtlk_slid.h
+@@ -38,31 +38,31 @@ typedef uint64 mtlk_slid_t;
+ #define MTLK_SLID_CODE(code) \
+                     (MTLK_SLID | (MTLK_BFIELD_VALUE(MTLK_SLID_CID, (code), mtlk_slid_t)))
+ 
+-static uint32 __INLINE
++static __INLINE uint32
+ mtlk_slid_get_oid (mtlk_slid_t slid)
+ {
+   return (uint32)MTLK_BFIELD_GET(slid, MTLK_SLID_OID);
+ }
+ 
+-static uint32 __INLINE
++static __INLINE uint32
+ mtlk_slid_get_gid (mtlk_slid_t slid)
+ {
+   return (uint32)MTLK_BFIELD_GET(slid, MTLK_SLID_GID);
+ }
+ 
+-static uint32 __INLINE
++static __INLINE uint32
+ mtlk_slid_get_fid (mtlk_slid_t slid)
+ {
+   return (uint32)MTLK_BFIELD_GET(slid, MTLK_SLID_FID);
+ }
+ 
+-static uint32 __INLINE
++static __INLINE uint32
+ mtlk_slid_get_lid (mtlk_slid_t slid)
+ {
+   return (uint32)MTLK_BFIELD_GET(slid, MTLK_SLID_LID);
+ }
+ 
+-static uint32 __INLINE
++static __INLINE uint32
+ mtlk_slid_get_code (mtlk_slid_t slid)
+ {
+   return (uint32)MTLK_BFIELD_GET(slid, MTLK_SLID_CID);
