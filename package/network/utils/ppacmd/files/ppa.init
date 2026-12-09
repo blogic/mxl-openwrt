@@ -1,0 +1,38 @@
+#!/bin/sh /etc/rc.common
+
+START=20
+USE_PROCD=1
+
+. /usr/share/libubox/jshn.sh
+
+ppa_ports_get() {
+	local role="$1"
+	local ports device
+
+	json_init
+	json_load_file /etc/board.json
+	json_select network || return
+	json_select "$role" || return
+	json_get_values ports ports
+	json_get_var device device
+
+	echo "${ports:-$device}"
+}
+
+start_service() {
+	local ifname
+
+	ppacmd init || return 1
+
+	for ifname in $(ppa_ports_get lan); do
+		ppacmd addlan -i "$ifname"
+	done
+
+	for ifname in $(ppa_ports_get wan); do
+		ppacmd addwan -i "$ifname"
+	done
+}
+
+stop_service() {
+	ppacmd exit
+}

@@ -1,0 +1,23 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] ppacmd: include linux/ioctl.h for the ioctl number macros
+
+ppacmd.c includes uapi/asm-generic/ioctl.h, which exists only in the
+source tree of a kernel; the vendor build adds the kernel source to the
+include path of the tool. Include linux/ioctl.h, the installed form of
+the same header, so that the tool builds with the headers of the
+toolchain. The file needs it for _IOC_NR(), which the sys/ioctl.h of
+musl does not define.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/ppacmd.c
++++ b/ppacmd.c
+@@ -27,7 +27,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <getopt.h>
+-#include <uapi/asm-generic/ioctl.h>
++#include <linux/ioctl.h>
+ #include <errno.h>
+ #include <ctype.h>
+ 
