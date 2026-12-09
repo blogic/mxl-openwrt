@@ -58,10 +58,10 @@ export function handler_load(path, cb)
 		system(`./${script} "" "dump" >&${f.fileno()}`);
 		chdir(prev_dir);
 		f.seek();
-		while (!f.error()) {
-			let data = trim(f.read("line"));
+		let data;
+		while ((data = f.read("line")) != null) {
 			try {
-				data = json(data);
+				data = json(trim(data));
 			} catch (e) {
 				continue;
 			}
