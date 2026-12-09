@@ -1,0 +1,371 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: add the MaxLinear CQM buffer hooks and the exports that the datapath needs
+
+Port of the vendor UPDK 9.1.100 changes to the skb core that the LGM
+datapath needs: DW0..DW3, buf_base and extmark in struct sk_buff, and
+SKB_EXT_ARCH, a 1 KiB extension that survives skb_scrub_packet().
+
+The vendor kernel calls cqm_buff_free() from skb_free_head() and
+cqm_page_ref() and cqm_page_unref() from the frag reference helpers,
+which forces CQM into the kernel image. Call them through struct
+skb_cbm_ops instead, which the CQM module registers with
+skb_cbm_ops_register(). The pointer is RCU protected and a static key
+keeps the three paths unchanged until CQM registers. A function returns
+0 when the buffer belongs to CQM and CQM handled it; any other value,
+or no registered ops, selects the normal free, get or put.
+
+MXL_CBM_SKB becomes a symbol of net/Kconfig, because the Kconfig file
+of the datapath is not part of the kernel tree.
+
+Export two functions that the datapath modules call:
+
+- __build_skb(): the CQM driver builds an skb around a buffer of its
+  own pool with it, because build_skb() marks the head as a page
+  fragment and the buffer must go back to CQM through skb_free_head().
+- netdev_name_node_alt_create(): the MaxLinear Ethernet driver sets an
+  alternative interface name from the device tree. Kernel 5.15
+  exported this function; 6.18 keeps it private to net/core.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -3379,6 +3379,7 @@ struct net_device *dev_get_by_name(struc
+ struct net_device *dev_get_by_name_rcu(struct net *net, const char *name);
+ struct net_device *__dev_get_by_name(struct net *net, const char *name);
+ bool netdev_name_in_use(struct net *net, const char *name);
++int netdev_name_node_alt_create(struct net_device *dev, const char *name);
+ int dev_alloc_name(struct net_device *dev, const char *name);
+ int netif_open(struct net_device *dev, struct netlink_ext_ack *extack);
+ int dev_open(struct net_device *dev, struct netlink_ext_ack *extack);
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -30,6 +30,7 @@
+ #include <net/flow_dissector.h>
+ #include <linux/in6.h>
+ #include <linux/if_packet.h>
++#include <linux/jump_label.h>
+ #include <linux/llist.h>
+ #include <linux/page_frag_cache.h>
+ #include <net/flow.h>
+@@ -40,6 +41,21 @@
+ #include <net/dropreason-core.h>
+ #include <net/netmem.h>
+ 
++#if IS_ENABLED(CONFIG_MXL_CBM_SKB)
++struct skb_cbm_ops {
++	int (*buff_free)(void *va);
++	int (*page_ref)(dma_addr_t pa);
++	int (*page_unref)(dma_addr_t pa);
++};
++
++DECLARE_STATIC_KEY_FALSE(skb_cbm_ops_enabled);
++
++int skb_cbm_ops_register(const struct skb_cbm_ops *ops);
++void skb_cbm_ops_unregister(const struct skb_cbm_ops *ops);
++int skb_cbm_page_ref(dma_addr_t pa);
++int skb_cbm_page_unref(dma_addr_t pa);
++#endif
++
+ /**
+  * DOC: skb checksums
+  *
+@@ -1088,6 +1104,14 @@ struct sk_buff {
+ 	u64			kcov_handle;
+ #endif
+ 
++#if IS_ENABLED(CONFIG_MXL_CBM_SKB)
++	__u32			DW0, DW1, DW2, DW3;
++	unsigned char		*buf_base;
++#endif
++#if IS_ENABLED(CONFIG_NETWORK_EXTMARK)
++	__u32			extmark;
++#endif
++
+ 	); /* end headers group */
+ 
+ 	/* These elements must be at the end, see alloc_skb() for details.  */
+@@ -4937,6 +4961,10 @@ enum skb_ext_id {
+ #if IS_ENABLED(CONFIG_INET_PSP)
+ 	SKB_EXT_PSP,
+ #endif
++#if IS_ENABLED(CONFIG_ARCH_SKB_EXT)
++#define SKB_EXT_ARCH_EXT_SIZE SZ_1K
++	SKB_EXT_ARCH,
++#endif
+ 	SKB_EXT_NUM, /* must be last */
+ };
+ 
+--- a/include/linux/skbuff_ref.h
++++ b/include/linux/skbuff_ref.h
+@@ -17,6 +17,12 @@
+  */
+ static inline void __skb_frag_ref(skb_frag_t *frag)
+ {
++#if IS_ENABLED(CONFIG_MXL_CBM_SKB)
++	if (static_branch_unlikely(&skb_cbm_ops_enabled) &&
++	    !skb_cbm_page_ref(page_to_phys(skb_frag_page(frag)) +
++			      skb_frag_off(frag)))
++		return;
++#endif
+ 	get_netmem(skb_frag_netmem(frag));
+ }
+ 
+@@ -53,6 +59,12 @@ static inline void skb_page_unref(netmem
+  */
+ static inline void __skb_frag_unref(skb_frag_t *frag, bool recycle)
+ {
++#if IS_ENABLED(CONFIG_MXL_CBM_SKB)
++	if (static_branch_unlikely(&skb_cbm_ops_enabled) &&
++	    !skb_cbm_page_unref(page_to_phys(skb_frag_page(frag)) +
++				skb_frag_off(frag)))
++		return;
++#endif
+ 	skb_page_unref(skb_frag_netmem(frag), recycle);
+ }
+ 
+--- a/net/Kconfig
++++ b/net/Kconfig
+@@ -72,6 +72,23 @@ config SKB_DECRYPTED
+ config SKB_EXTENSIONS
+ 	bool
+ 
++config ARCH_SKB_EXT
++	bool "arch skb extension"
++	select SKB_EXTENSIONS
++
++config MXL_CBM_SKB
++	bool "MaxLinear CQM buffers in sk_buff"
++	help
++	  This adds the MaxLinear CQM descriptor words and the buffer base
++	  to struct sk_buff and lets the CQM driver register the functions
++	  that free and reference count its buffers.
++
++config NETWORK_EXTMARK
++	bool "Extended Marking"
++	help
++	  This enables extended marking in sk_buff structure. This is
++	  an extension of nfmark.
++
+ config NET_DEVMEM
+ 	def_bool y
+ 	select GENERIC_ALLOCATOR
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -358,6 +358,7 @@ int netdev_name_node_alt_create(struct n
+ 
+ 	return 0;
+ }
++EXPORT_SYMBOL(netdev_name_node_alt_create);
+ 
+ static void netdev_name_node_alt_free(struct rcu_head *head)
+ {
+--- a/net/core/dev.h
++++ b/net/core/dev.h
+@@ -110,7 +110,6 @@ int dev_change_name(struct net_device *d
+ 	list_for_each_entry_safe((namenode), (next), &(dev)->name_node->list, \
+ 				 list)
+ 
+-int netdev_name_node_alt_create(struct net_device *dev, const char *name);
+ int netdev_name_node_alt_destroy(struct net_device *dev, const char *name);
+ 
+ int dev_validate_mtu(struct net_device *dev, int mtu,
+--- a/net/core/skbuff.c
++++ b/net/core/skbuff.c
+@@ -491,6 +491,7 @@ struct sk_buff *__build_skb(void *data,
+ 
+ 	return skb;
+ }
++EXPORT_SYMBOL_GPL(__build_skb);
+ 
+ /* build_skb() is wrapper over __build_skb(), that specifically
+  * takes care of skb->head and skb->pfmemalloc
+@@ -1068,6 +1069,117 @@ static void skb_kfree_head(void *head, u
+ 	kfree(head);
+ }
+ 
++#if IS_ENABLED(CONFIG_MXL_CBM_SKB)
++DEFINE_STATIC_KEY_FALSE(skb_cbm_ops_enabled);
++EXPORT_SYMBOL(skb_cbm_ops_enabled);
++
++static const struct skb_cbm_ops __rcu *skb_cbm_ops;
++static DEFINE_MUTEX(skb_cbm_ops_lock);
++
++/**
++ * skb_cbm_ops_register - register the CQM buffer functions
++ * @ops: functions that free and reference count CQM buffers
++ *
++ * Return: 0 on success, -EINVAL if a function is missing, -EBUSY if
++ * functions are registered already.
++ */
++int skb_cbm_ops_register(const struct skb_cbm_ops *ops)
++{
++	if (!ops || !ops->buff_free || !ops->page_ref || !ops->page_unref)
++		return -EINVAL;
++
++	mutex_lock(&skb_cbm_ops_lock);
++	if (rcu_access_pointer(skb_cbm_ops)) {
++		mutex_unlock(&skb_cbm_ops_lock);
++		return -EBUSY;
++	}
++	rcu_assign_pointer(skb_cbm_ops, ops);
++	static_branch_enable(&skb_cbm_ops_enabled);
++	mutex_unlock(&skb_cbm_ops_lock);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(skb_cbm_ops_register);
++
++/**
++ * skb_cbm_ops_unregister - unregister the CQM buffer functions
++ * @ops: functions that skb_cbm_ops_register() registered
++ */
++void skb_cbm_ops_unregister(const struct skb_cbm_ops *ops)
++{
++	mutex_lock(&skb_cbm_ops_lock);
++	if (rcu_access_pointer(skb_cbm_ops) != ops) {
++		mutex_unlock(&skb_cbm_ops_lock);
++		return;
++	}
++	static_branch_disable(&skb_cbm_ops_enabled);
++	RCU_INIT_POINTER(skb_cbm_ops, NULL);
++	mutex_unlock(&skb_cbm_ops_lock);
++	synchronize_rcu();
++}
++EXPORT_SYMBOL_GPL(skb_cbm_ops_unregister);
++
++static int skb_cbm_buff_free(void *va)
++{
++	const struct skb_cbm_ops *ops;
++	int ret = -ENOENT;
++
++	rcu_read_lock();
++	ops = rcu_dereference(skb_cbm_ops);
++	if (ops)
++		ret = ops->buff_free(va);
++	rcu_read_unlock();
++
++	return ret;
++}
++
++/**
++ * skb_cbm_page_ref - call the registered page_ref function
++ * @pa: physical address inside the buffer
++ *
++ * Return: the value of the page_ref function, or -ENOENT if no
++ * functions are registered. The caller takes the page reference unless
++ * the value is 0.
++ */
++int skb_cbm_page_ref(dma_addr_t pa)
++{
++	const struct skb_cbm_ops *ops;
++	int ret = -ENOENT;
++
++	rcu_read_lock();
++	ops = rcu_dereference(skb_cbm_ops);
++	if (ops)
++		ret = ops->page_ref(pa);
++	rcu_read_unlock();
++
++	return ret;
++}
++EXPORT_SYMBOL(skb_cbm_page_ref);
++
++/**
++ * skb_cbm_page_unref - call the registered page_unref function
++ * @pa: physical address inside the buffer
++ *
++ * Return: the value of the page_unref function, or -ENOENT if no
++ * functions are registered. The caller drops the page reference unless
++ * the value is 0.
++ */
++int skb_cbm_page_unref(dma_addr_t pa)
++{
++	const struct skb_cbm_ops *ops;
++	int ret = -ENOENT;
++
++	rcu_read_lock();
++	ops = rcu_dereference(skb_cbm_ops);
++	if (ops)
++		ret = ops->page_unref(pa);
++	rcu_read_unlock();
++
++	return ret;
++}
++EXPORT_SYMBOL(skb_cbm_page_unref);
++#endif
++
+ static void skb_free_head(struct sk_buff *skb)
+ {
+ 	unsigned char *head = skb->head;
+@@ -1077,6 +1189,11 @@ static void skb_free_head(struct sk_buff
+ 			return;
+ 		skb_free_frag(head);
+ 	} else {
++#if IS_ENABLED(CONFIG_MXL_CBM_SKB)
++		if (static_branch_unlikely(&skb_cbm_ops_enabled) &&
++		    !skb_cbm_buff_free(head))
++			return;
++#endif
+ 		skb_kfree_head(head, skb_end_offset(skb));
+ 	}
+ }
+@@ -1541,6 +1658,16 @@ static void __copy_skb_header(struct sk_
+ 	CHECK_SKB_FIELD(inner_network_header);
+ 	CHECK_SKB_FIELD(inner_mac_header);
+ 	CHECK_SKB_FIELD(mark);
++#if IS_ENABLED(CONFIG_MXL_CBM_SKB)
++	CHECK_SKB_FIELD(DW0);
++	CHECK_SKB_FIELD(DW1);
++	CHECK_SKB_FIELD(DW2);
++	CHECK_SKB_FIELD(DW3);
++	CHECK_SKB_FIELD(buf_base);
++#endif
++#if IS_ENABLED(CONFIG_NETWORK_EXTMARK)
++	CHECK_SKB_FIELD(extmark);
++#endif
+ #ifdef CONFIG_NETWORK_SECMARK
+ 	CHECK_SKB_FIELD(secmark);
+ #endif
+@@ -5137,6 +5264,9 @@ static const u8 skb_ext_type_len[] = {
+ #if IS_ENABLED(CONFIG_INET_PSP)
+ 	[SKB_EXT_PSP] = SKB_EXT_CHUNKSIZEOF(struct psp_skb_ext),
+ #endif
++#if IS_ENABLED(CONFIG_ARCH_SKB_EXT)
++	[SKB_EXT_ARCH] = SKB_EXT_CHUNKSIZEOF(u8[SKB_EXT_ARCH_EXT_SIZE]),
++#endif
+ };
+ 
+ static __always_inline unsigned int skb_ext_total_length(void)
+@@ -6247,6 +6377,19 @@ bool skb_try_coalesce(struct sk_buff *to
+ }
+ EXPORT_SYMBOL(skb_try_coalesce);
+ 
++#if IS_ENABLED(CONFIG_ARCH_SKB_EXT)
++static void skb_ext_scrub(struct sk_buff *skb)
++{
++	enum skb_ext_id id;
++
++	for (id = 0; id < SKB_EXT_NUM; id++) {
++		if (id == SKB_EXT_ARCH)
++			continue;
++		skb_ext_del(skb, id);
++	}
++}
++#endif
++
+ /**
+  * skb_scrub_packet - scrub an skb
+  *
+@@ -6266,7 +6409,11 @@ void skb_scrub_packet(struct sk_buff *sk
+ 	skb->skb_iif = 0;
+ 	skb->ignore_df = 0;
+ 	skb_dst_drop(skb);
++#if IS_ENABLED(CONFIG_ARCH_SKB_EXT)
++	skb_ext_scrub(skb);
++#else
+ 	skb_ext_reset(skb);
++#endif
+ 	nf_reset_ct(skb);
+ 	nf_reset_trace(skb);
+ 

@@ -1,0 +1,40 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: export the forward functions for the MaxLinear PPA
+
+The PPA hook layer compares the input and output handlers of a route
+with ip_forward(), ip6_forward() and ip_mc_output() to tell a routed
+frame and a multicast frame from other traffic (ppa_is_pkt_routing(),
+ppa_is_pkt_mc_routing()). The vendor kernel builds the hook layer into
+the kernel image. On this target it is the module mxl_ppa_hook, so it
+needs the three symbols exported. ip_local_deliver(), which
+ppa_is_pkt_local() uses, is exported already.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/net/ipv4/ip_forward.c
++++ b/net/ipv4/ip_forward.c
+@@ -179,3 +179,4 @@ drop:
+ 	kfree_skb_reason(skb, reason);
+ 	return NET_RX_DROP;
+ }
++EXPORT_SYMBOL_GPL(ip_forward);
+--- a/net/ipv4/ip_output.c
++++ b/net/ipv4/ip_output.c
+@@ -424,6 +424,7 @@ int ip_mc_output(struct net *net, struct
+ 			    ip_finish_output,
+ 			    !(IPCB(skb)->flags & IPSKB_REROUTED));
+ }
++EXPORT_SYMBOL_GPL(ip_mc_output);
+ 
+ int ip_output(struct net *net, struct sock *sk, struct sk_buff *skb)
+ {
+--- a/net/ipv6/ip6_output.c
++++ b/net/ipv6/ip6_output.c
+@@ -690,6 +690,7 @@ drop:
+ 	kfree_skb_reason(skb, reason);
+ 	return -EINVAL;
+ }
++EXPORT_SYMBOL_GPL(ip6_forward);
+ 
+ static void ip6_copy_metadata(struct sk_buff *to, struct sk_buff *from)
+ {

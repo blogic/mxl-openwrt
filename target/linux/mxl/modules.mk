@@ -102,3 +102,20 @@ define KernelPackage/phy-lgm-usb/description
 endef
 
 $(eval $(call KernelPackage,phy-lgm-usb))
+
+define KernelPackage/sched-act-colmark
+  SUBMENU:=$(NETWORK_SUPPORT_MENU)
+  TITLE:=Color marking tc action
+  DEPENDS:=@TARGET_mxl +kmod-sched-core
+  KCONFIG:=CONFIG_NET_ACT_COLMARK
+  FILES:=$(LINUX_DIR)/net/sched/act_colmark.ko
+  AUTOLOAD:=$(call AutoProbe,act_colmark)
+endef
+
+define KernelPackage/sched-act-colmark/description
+  tc action of the MaxLinear datapath that sets the color marking mode
+  of a frame. The qos_tc driver offloads it to the switch.
+endef
+
+$(eval $(call KernelPackage,sched-act-colmark))
+

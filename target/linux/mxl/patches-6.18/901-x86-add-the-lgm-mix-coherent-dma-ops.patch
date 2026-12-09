@@ -1,0 +1,184 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] x86: add the LGM mix-coherent DMA ops
+
+Wire the MaxLinear mix-coherent DMA ops of the files overlay
+(arch/x86/kernel/dma-mixcoherent.c) into the kernel. Add
+DMA_MIXCOHERENT and LGM_DMA_MIXCOHERENT, the build rule and the
+address helpers and declarations in asm/dma-mapping.h.
+
+Port the ops to the 6.18 kernel API: alloc_pages_op,
+is_swiotlb_active(), no is_swiotlb_buffer() guards, and
+arch_setup_dma_ops() in this file. The ops are installed on devices
+whose node or DMA parent has dma-noncoherent.
+
+A buffer that is mapped non-coherent must not share a cache line with
+other data. Set ARCH_DMA_MINALIGN to L1_CACHE_BYTES when DMA_MIXCOHERENT
+is enabled, as the vendor kernel does.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/arch/x86/Kconfig
++++ b/arch/x86/Kconfig
+@@ -405,6 +405,9 @@ config ARCH_SUSPEND_POSSIBLE
+ config AUDIT_ARCH
+ 	def_bool y if X86_64
+ 
++config DMA_MIXCOHERENT
++	bool
++
+ config KASAN_SHADOW_OFFSET
+ 	hex
+ 	depends on KASAN
+@@ -431,6 +434,16 @@ config PGTABLE_LEVELS
+ 
+ menu "Processor type and features"
+ 
++config LGM_DMA_MIXCOHERENT
++	bool "LGM DMA Mix coherent"
++	select DMA_MIXCOHERENT
++	select ARCH_HAS_DMA_OPS
++	select ARCH_HAS_SETUP_DMA_OPS
++	help
++	  Set DMA MIXCOHERENT for LGM. This can be used by devices
++	  that require non-coherent or hybrid coherent/non-coherent
++	  access.
++
+ config SMP
+ 	bool "Symmetric multi-processing support"
+ 	help
+--- a/arch/x86/include/asm/cache.h
++++ b/arch/x86/include/asm/cache.h
+@@ -8,6 +8,10 @@
+ #define L1_CACHE_SHIFT	(CONFIG_X86_L1_CACHE_SHIFT)
+ #define L1_CACHE_BYTES	(1 << L1_CACHE_SHIFT)
+ 
++#ifdef CONFIG_DMA_MIXCOHERENT
++#define ARCH_DMA_MINALIGN	L1_CACHE_BYTES
++#endif
++
+ #define __read_mostly __section(".data..read_mostly")
+ 
+ #define INTERNODE_CACHE_SHIFT CONFIG_X86_INTERNODE_CACHE_SHIFT
+--- a/arch/x86/include/asm/dma-mapping.h
++++ b/arch/x86/include/asm/dma-mapping.h
+@@ -2,6 +2,9 @@
+ #ifndef _ASM_X86_DMA_MAPPING_H
+ #define _ASM_X86_DMA_MAPPING_H
+ 
++#include <linux/bits.h>
++#include <linux/types.h>
++
+ extern const struct dma_map_ops *dma_ops;
+ 
+ static inline const struct dma_map_ops *get_arch_dma_ops(void)
+@@ -9,4 +12,44 @@ static inline const struct dma_map_ops *
+ 	return dma_ops;
+ }
+ 
++#ifdef CONFIG_DMA_MIXCOHERENT
++
++/* This is only added for backward compatibility with 4.19 dma mixcoherent spec.
++ * It needs to be removed once spec is updated for 5.15.
++ */
++#define DMA_ATTR_NON_CONSISTENT		(1UL << 3)
++
++extern const struct dma_map_ops mixcoherent_dma_ops;
++
++static inline dma_addr_t ioc_addr_to_nioc_addr(dma_addr_t phy_addr)
++{
++	dma_addr_t addr = phy_addr;
++
++	if (phy_addr & BIT_ULL(34)) {
++		addr &= ~BIT_ULL(34);
++		addr |= BIT_ULL(32) | BIT_ULL(33) | BIT_ULL(35);
++	} else {
++		addr |= BIT_ULL(34) | BIT_ULL(35);
++	}
++
++	return addr;
++}
++
++static inline dma_addr_t nioc_addr_to_ioc_addr(dma_addr_t ioc_addr)
++{
++	dma_addr_t addr = ioc_addr;
++
++	if (ioc_addr & BIT_ULL(35)) {
++		if (ioc_addr & BIT_ULL(34)) {
++			addr &= ~(BIT_ULL(34) | BIT_ULL(35));
++		} else {
++			addr &= ~(BIT_ULL(32) | BIT_ULL(33) | BIT_ULL(35));
++			addr |= BIT_ULL(34);
++		}
++	}
++
++	return addr;
++}
++#endif
++
+ #endif
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -181,3 +181,4 @@ ifeq ($(CONFIG_X86_64),y)
+ 	obj-$(CONFIG_MMCONF_FAM10H)	+= mmconf-fam10h_64.o
+ 	obj-y				+= vsmp_64.o
+ endif
++obj-$(CONFIG_DMA_MIXCOHERENT)	+= dma-mixcoherent.o
+--- a/arch/x86/kernel/dma-mixcoherent.c
++++ b/arch/x86/kernel/dma-mixcoherent.c
+@@ -9,7 +9,7 @@
+  * The purpose of this dma ops is to provide a hybrid of IO-coherent
+  * & non-coherent access to those devices that need it.
+  * In order to use this ops, driver need to:
+- * - remove 'dma-coherent' property from its node DT
++ * - add 'dma-noncoherent' property to its node DT
+  *    OR
+  * - install ops manually via set_dma_ops(dev, &mixcoherent_dma_ops)
+  *
+@@ -213,8 +213,7 @@ static inline void _dma_direct_sync_sing
+ 		arch_sync_dma_for_cpu_all();
+ 	}
+ 
+-	if (unlikely(is_swiotlb_buffer(dev, paddr)))
+-		swiotlb_sync_single_for_cpu(dev, paddr, size, dir);
++	swiotlb_sync_single_for_cpu(dev, paddr, size, dir);
+ 
+ 	if (dir == DMA_FROM_DEVICE)
+ 		arch_dma_mark_clean(paddr, size);
+@@ -233,7 +232,7 @@ static inline dma_addr_t _dma_direct_map
+ 		return swiotlb_map(dev, phys, size, dir, attrs);
+ 
+ 	if (unlikely(!dma_capable(dev, dma_addr, size, true))) {
+-		if (swiotlb_force != SWIOTLB_NO_FORCE)
++		if (is_swiotlb_active(dev))
+ 			return swiotlb_map(dev, phys, size, dir, attrs);
+ 
+ 		dev_WARN_ONCE(dev, 1,
+@@ -257,8 +256,7 @@ static inline void _dma_direct_unmap_pag
+ 	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC))
+ 		_dma_direct_sync_single_for_cpu(dev, addr, size, dir);
+ 
+-	if (unlikely(is_swiotlb_buffer(dev, phys)))
+-		swiotlb_tbl_unmap_single(dev, phys, size, dir, attrs);
++	swiotlb_tbl_unmap_single(dev, phys, size, dir, attrs);
+ }
+ 
+ static void _dma_direct_unmap_sg(struct device *dev, struct scatterlist *sgl,
+@@ -380,7 +378,7 @@ static void dma_mixcoherent_unmap_sg(str
+ const struct dma_map_ops mixcoherent_dma_ops = {
+ 	.alloc			= dma_mixcoherent_alloc,
+ 	.free			= dma_mixcoherent_free,
+-	.alloc_pages		= dma_mixcoherent_alloc_pages,
++	.alloc_pages_op		= dma_mixcoherent_alloc_pages,
+ 	.free_pages		= dma_mixcoherent_free_pages,
+ 	.map_page		= dma_mixcoherent_map_page,
+ 	.map_sg			= dma_mixcoherent_map_sg,
+@@ -394,3 +392,9 @@ const struct dma_map_ops mixcoherent_dma
+ 	.sync_sg_for_cpu	= dma_mixcoherent_sync_sg_for_cpu,
+ };
+ EXPORT_SYMBOL(mixcoherent_dma_ops);
++
++void arch_setup_dma_ops(struct device *dev, bool coherent)
++{
++	if (!coherent)
++		set_dma_ops(dev, &mixcoherent_dma_ops);
++}

@@ -1,0 +1,808 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: add the netevents and the PPA hooks of the MaxLinear datapath
+
+Port of the vendor UPDK 9.1.100 changes to the network core that the
+MaxLinear packet parser (learning.ko), the datapath manager and the
+Protocol Processing Accelerator (PPA) use.
+
+Definitions for the datapath manager and the packet parser: the
+bridge, switchdev and netevent types. BR_MCAST_DEST_LOOKUP and
+BR_MCAST_SRC_LOOKUP use bits 25 and 26 because 6.18 uses bits 21 and
+22. The bridge netlink side is not included.
+
+Netevents that the packet parser listens to:
+
+- NETEVENT_BR_FLOOD for each frame that the bridge floods. The parser
+  drops the learning data of the frame, so that no session is created
+  from a flooded frame.
+- A drop verdict in nf_hook_slow(), in nf_reinject() and in the ip,
+  ip6 and eb table walk, and a martian source or destination in the
+  IPv4 input route. The parser passes the dropped frame to its drop
+  users. nf_hook_slow() keeps kfree_skb_reason(), which the vendor
+  kernel replaced by kfree_skb(). In 6.18 nf_reinject() is in
+  nfnetlink_queue.c.
+
+Hook pointers that the PPA modules set. The vendor kernel defines them
+in the PPA hook layer, which is built in there. The hook layer is a
+module on this target, so the pointers live in net/core/ppa_hooks.c,
+and new symbols of net/Kconfig enable them (PPA, PPA_API_SW_FASTPATH,
+PPA_TCP_LITEPATH, PPA_UDP_LITEPATH):
+
+- br_fdb_cleanup(): before the bridge ages out a learned entry, it asks
+  the PPA through ppa_hook_bridge_entry_hit_time_fn whether the
+  hardware still forwards frames of that MAC address. If it does, the
+  entry stays for one more ageing period. Without this the bridge
+  forgets a station whose frames all go through the accelerated path,
+  and floods the next frame to it.
+- ppp_generic sets ppa_ppp_get_chan_info_fn, which returns the channel
+  of a PPP device that has one channel and no multilink. pppoe sets
+  ppa_check_pppoe_addr_valid_fn, which tells whether a PPPoE address
+  names an open session. The PPPoE session lookup of 6.18 uses RCU, so
+  the address check runs under rcu_read_lock() and takes no socket
+  reference. The vendor changes of the same files for the ESP offload
+  of the VPN driver are not part of this patch.
+- gro_receive_skb() and process_backlog() give a received frame to
+  ppa_hook_sw_fastpath_send_fn first. The function returns 0 when it
+  forwarded the frame along a learned session; the stack then does not
+  see the frame. In 6.18 napi_gro_receive() is an inline wrapper, so
+  the first call site is gro_receive_skb().
+- __tcp_transmit_skb(), udp_send_skb() and udp_v6_send_skb() give a TCP
+  segment without SYN, FIN or RST, or a UDP datagram, to
+  ppa_sw_litepath_tcp_send_hook or ppa_sw_litepath_udp_send_hook
+  before the IP output path. The hook returns 0 when it sent the frame
+  along a learned session. The PPA hardware abstraction sets the new
+  bit sk_hw_learnt of struct sock on a socket when the packet
+  processor handles a flow of that socket, and the litepath sends only
+  for such a socket. The UDP speed test socket of the vendor kernel
+  (OB_UDPST) is not part of this patch.
+
+xmit_one() does not give a frame whose extended mark has
+FILTERTAP_MASK set to the packet taps. The PPA software fastpath sets
+the mark on each frame that it forwards. The mark bits come from the
+vendor header include/linux/extmark.h.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/ppp/ppp_generic.c
++++ b/drivers/net/ppp/ppp_generic.c
+@@ -54,6 +54,7 @@
+ #include <linux/nsproxy.h>
+ #include <net/net_namespace.h>
+ #include <net/netns/generic.h>
++#include <net/ppa_hooks.h>
+ 
+ #define PPP_VERSION	"2.4.2"
+ 
+@@ -384,6 +385,34 @@ static const int npindex_to_ethertype[NU
+ #define ppp_unlock(ppp)		do { ppp_recv_unlock(ppp); \
+ 				     ppp_xmit_unlock(ppp); } while (0)
+ 
++#if IS_ENABLED(CONFIG_PPA)
++static int ppp_chan_info_get(struct net_device *ppp_dev,
++			     struct ppp_channel **chan)
++{
++	struct channel *pch;
++	struct ppp *ppp;
++
++	if (unlikely(!ppp_dev || !(ppp_dev->flags & IFF_POINTOPOINT)))
++		return -EFAULT;
++
++	ppp = netdev_priv(ppp_dev);
++	if (unlikely(ppp->file.dead || !refcount_read(&ppp->file.refcnt) ||
++		     !ppp->dev || !ppp->n_channels))
++		return -EFAULT;
++
++	if (unlikely(ppp->flags & SC_MULTILINK))
++		return -EFAULT;
++
++	pch = list_first_entry_or_null(&ppp->channels, struct channel, clist);
++	if (unlikely(!pch || !pch->chan))
++		return -EFAULT;
++
++	*chan = pch->chan;
++
++	return 0;
++}
++#endif
++
+ /*
+  * /dev/ppp device routines.
+  * The /dev/ppp device is used by pppd to control the ppp unit.
+@@ -1439,6 +1468,10 @@ static int __init ppp_init(void)
+ 	/* not a big deal if we fail here :-) */
+ 	device_create(&ppp_class, NULL, MKDEV(PPP_MAJOR, 0), NULL, "ppp");
+ 
++#if IS_ENABLED(CONFIG_PPA)
++	ppa_ppp_get_chan_info_fn = ppp_chan_info_get;
++#endif
++
+ 	return 0;
+ 
+ out_class:
+@@ -3652,6 +3685,9 @@ static void __exit ppp_cleanup(void)
+ 	/* should never happen */
+ 	if (atomic_read(&ppp_unit_count) || atomic_read(&channel_count))
+ 		pr_err("PPP: removing module but units remain!\n");
++#if IS_ENABLED(CONFIG_PPA)
++	ppa_ppp_get_chan_info_fn = NULL;
++#endif
+ 	rtnl_link_unregister(&ppp_link_ops);
+ 	unregister_chrdev(PPP_MAJOR, "ppp");
+ 	device_destroy(&ppp_class, MKDEV(PPP_MAJOR, 0));
+--- a/drivers/net/ppp/pppoe.c
++++ b/drivers/net/ppp/pppoe.c
+@@ -78,6 +78,7 @@
+ #include <net/netns/generic.h>
+ #include <net/sock.h>
+ #include <net/gro.h>
++#include <net/ppa_hooks.h>
+ 
+ #include <linux/uaccess.h>
+ 
+@@ -262,6 +263,42 @@ static void delete_item(struct pppoe_net
+ 	spin_unlock(&pn->hash_lock);
+ }
+ 
++#if IS_ENABLED(CONFIG_PPA)
++static int pppoe_addr_check(struct net_device *dev, struct pppoe_addr *pa)
++{
++	struct net *net = dev_net(dev);
++	struct net_device *lower_dev;
++	struct pppox_sock *po;
++	int ret = -EFAULT;
++
++	if (!pa->dev[0] || is_zero_ether_addr(pa->remote) || !pa->sid)
++		return ret;
++
++	rcu_read_lock();
++	lower_dev = dev_get_by_name_rcu(net, pa->dev);
++	if (!lower_dev)
++		goto out;
++
++	po = __get_item(pppoe_pernet(net), pa->sid, pa->remote,
++			lower_dev->ifindex);
++	if (!po) {
++		pr_err("Cannot find the pppoe addr in hash table\n");
++		goto out;
++	}
++
++	if (!po->pppoe_dev || is_zero_ether_addr(po->pppoe_pa.remote)) {
++		pr_err("no pppoe device or remote address is zero\n");
++		goto out;
++	}
++
++	ret = 0;
++out:
++	rcu_read_unlock();
++
++	return ret;
++}
++#endif
++
+ /***************************************************************************
+  *
+  *  Handler for device events.
+@@ -1354,6 +1391,10 @@ static int __init pppoe_init(void)
+ 	dev_add_pack(&pppoed_ptype);
+ 	register_netdevice_notifier(&pppoe_notifier);
+ 
++#if IS_ENABLED(CONFIG_PPA)
++	ppa_check_pppoe_addr_valid_fn = pppoe_addr_check;
++#endif
++
+ 	return 0;
+ 
+ out_unregister_pppoe_proto:
+@@ -1366,6 +1407,9 @@ out:
+ 
+ static void __exit pppoe_exit(void)
+ {
++#if IS_ENABLED(CONFIG_PPA)
++	ppa_check_pppoe_addr_valid_fn = NULL;
++#endif
+ 	unregister_netdevice_notifier(&pppoe_notifier);
+ 	dev_remove_pack(&pppoed_ptype);
+ 	dev_remove_pack(&pppoes_ptype);
+--- a/include/linux/if_bridge.h
++++ b/include/linux/if_bridge.h
+@@ -62,6 +62,8 @@ struct br_ip_list {
+ #define BR_PORT_MAB		BIT(22)
+ #define BR_NEIGH_VLAN_SUPPRESS	BIT(23)
+ #define BR_BPDU_FILTER		BIT(24)
++#define BR_MCAST_DEST_LOOKUP	BIT(25)
++#define BR_MCAST_SRC_LOOKUP	BIT(26)
+ 
+ #define BR_DEFAULT_AGEING_TIME	(300 * HZ)
+ 
+--- a/include/net/netevent.h
++++ b/include/net/netevent.h
+@@ -30,6 +30,14 @@ enum netevent_notif_type {
+ 	NETEVENT_IPV4_MPATH_HASH_UPDATE, /* arg is struct net ptr */
+ 	NETEVENT_IPV6_MPATH_HASH_UPDATE, /* arg is struct net ptr */
+ 	NETEVENT_IPV4_FWD_UPDATE_PRIORITY_UPDATE, /* arg is struct net ptr */
++	NETEVENT_NF_HOOK_SLOW_DROP,
++	NETEVENT_EBT_DO_TABLE_DROP,
++	NETEVENT_IPT_DO_TABLE_DROP,
++	NETEVENT_IP6T_DO_TABLE_DROP,
++	NETEVENT_NF_REINJECT_DROP,
++	NETEVENT_IPV4_MARTIAN_SRC,
++	NETEVENT_IPV4_MARTIAN_DST,
++	NETEVENT_BR_FLOOD,
+ };
+ 
+ int register_netevent_notifier(struct notifier_block *nb);
+--- /dev/null
++++ b/include/net/ppa_hooks.h
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _NET_PPA_HOOKS_H
++#define _NET_PPA_HOOKS_H
++
++#include <linux/compiler.h>
++#include <linux/types.h>
++
++struct net_device;
++struct ppp_channel;
++struct pppoe_addr;
++struct sk_buff;
++
++#define PPA_HOOK_BRIDGE_ENTRY_HIT	0
++
++extern int32_t (*ppa_hook_bridge_entry_hit_time_fn)(uint8_t *mac_addr,
++						    struct net_device *brif,
++						    uint32_t *p_hit_time);
++extern int32_t (*ppa_ppp_get_chan_info_fn)(struct net_device *ppp_dev,
++					   struct ppp_channel **chan);
++extern int32_t (*ppa_check_pppoe_addr_valid_fn)(struct net_device *dev,
++						struct pppoe_addr *pa);
++
++#if IS_ENABLED(CONFIG_PPA_API_SW_FASTPATH)
++extern int32_t (*ppa_hook_sw_fastpath_send_fn)(struct sk_buff *skb);
++
++static inline bool ppa_sw_fastpath_send(struct sk_buff *skb)
++{
++	typeof(ppa_hook_sw_fastpath_send_fn) send_fn;
++
++	send_fn = READ_ONCE(ppa_hook_sw_fastpath_send_fn);
++
++	return send_fn && !send_fn(skb);
++}
++#else
++static inline bool ppa_sw_fastpath_send(struct sk_buff *skb)
++{
++	return false;
++}
++#endif
++
++#if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
++extern int32_t (*ppa_sw_litepath_tcp_send_hook)(struct sk_buff *skb);
++#endif
++
++#if IS_ENABLED(CONFIG_PPA_UDP_LITEPATH)
++extern int32_t (*ppa_sw_litepath_udp_send_hook)(struct sk_buff *skb);
++
++static inline bool ppa_udp_litepath_send(struct sk_buff *skb)
++{
++	typeof(ppa_sw_litepath_udp_send_hook) send_hook;
++
++	send_hook = READ_ONCE(ppa_sw_litepath_udp_send_hook);
++
++	return send_hook && !send_hook(skb);
++}
++#else
++static inline bool ppa_udp_litepath_send(struct sk_buff *skb)
++{
++	return false;
++}
++#endif
++
++#endif
+--- a/include/net/sock.h
++++ b/include/net/sock.h
+@@ -338,6 +338,7 @@ struct sk_filter;
+   *	@sk_reuseport_cb: reuseport group container
+   *	@sk_bpf_storage: ptr to cache and control for bpf_sk_storage
+   *	@sk_rcu: used during RCU grace period
++  *	@sk_hw_learnt: the MaxLinear PPA offloaded a flow of this socket
+   *	@sk_clockid: clockid used by time-based scheduling (SO_TXTIME)
+   *	@sk_txtime_deadline_mode: set deadline mode for SO_TXTIME
+   *	@sk_txtime_report_errors: set report errors mode for SO_TXTIME
+@@ -578,6 +579,9 @@ struct sock {
+ #endif
+ 	struct numa_drop_counters *sk_drop_counters;
+ 	struct rcu_head		sk_rcu;
++#if IS_ENABLED(CONFIG_PPA)
++	unsigned char		sk_hw_learnt : 1;
++#endif
+ 	netns_tracker		ns_tracker;
+ 	struct xarray		sk_user_frags;
+ 
+--- a/include/net/switchdev.h
++++ b/include/net/switchdev.h
+@@ -31,6 +31,8 @@ enum switchdev_attr_id {
+ 	SWITCHDEV_ATTR_ID_BRIDGE_MST,
+ 	SWITCHDEV_ATTR_ID_MRP_PORT_ROLE,
+ 	SWITCHDEV_ATTR_ID_VLAN_MSTI,
++	SWITCHDEV_ATTR_ID_PORT_LEARNING_LIMIT,
++	SWITCHDEV_ATTR_ID_BRIDGE_MCAST_FLOOD,
+ };
+ 
+ struct switchdev_mst_state {
+@@ -66,6 +68,8 @@ struct switchdev_attr {
+ 		bool mc_disabled;			/* MC_DISABLED */
+ 		u8 mrp_port_role;			/* MRP_PORT_ROLE */
+ 		struct switchdev_vlan_msti vlan_msti;	/* VLAN_MSTI */
++		int learning_limit;
++		enum br_mcast_flood_mode mcast_flood;
+ 	} u;
+ };
+ 
+--- a/include/uapi/linux/if_link.h
++++ b/include/uapi/linux/if_link.h
+@@ -801,6 +801,14 @@ enum {
+ 
+ #define IFLA_BR_MAX	(__IFLA_BR_MAX - 1)
+ 
++enum br_mcast_flood_mode {
++	BR_MCAST_FLOOD_ALL,
++	BR_MCAST_FLOOD_DISCARD,
++	BR_MCAST_FLOOD_CPU,
++};
++
++#define BRPORT_LEARNING_LIMIT_UNLIMITED -1
++
+ struct ifla_bridge_id {
+ 	__u8	prio[2];
+ 	__u8	addr[6]; /* ETH_ALEN */
+--- a/net/Kconfig
++++ b/net/Kconfig
+@@ -89,6 +89,34 @@ config NETWORK_EXTMARK
+ 	  This enables extended marking in sk_buff structure. This is
+ 	  an extension of nfmark.
+ 
++config PPA
++	bool "MaxLinear PPA hooks"
++	help
++	  This adds the hook pointers of the MaxLinear Protocol Processing
++	  Accelerator (PPA) to the network stack. The PPA modules set the
++	  pointers when they load.
++
++config PPA_API_SW_FASTPATH
++	bool "MaxLinear PPA software acceleration"
++	depends on PPA
++	help
++	  This lets the MaxLinear PPA take a received frame before the
++	  network stack sees it and forward it along a learned session.
++
++config PPA_TCP_LITEPATH
++	bool "MaxLinear PPA TCP litepath"
++	depends on PPA_API_SW_FASTPATH
++	help
++	  This lets the MaxLinear PPA send the segments of a local TCP
++	  socket along a learned session, past the IP output path.
++
++config PPA_UDP_LITEPATH
++	bool "MaxLinear PPA UDP litepath"
++	depends on PPA_API_SW_FASTPATH
++	help
++	  This lets the MaxLinear PPA send the datagrams of a local UDP
++	  socket along a learned session, past the IP output path.
++
+ config NET_DEVMEM
+ 	def_bool y
+ 	select GENERIC_ALLOCATOR
+--- a/net/bridge/br_fdb.c
++++ b/net/bridge/br_fdb.c
+@@ -20,6 +20,7 @@
+ #include <linux/atomic.h>
+ #include <linux/unaligned.h>
+ #include <linux/if_vlan.h>
++#include <net/ppa_hooks.h>
+ #include <net/switchdev.h>
+ #include <trace/events/bridge.h>
+ #include "br_private.h"
+@@ -541,6 +542,23 @@ out:
+ 	spin_unlock_bh(&br->hash_lock);
+ }
+ 
++static bool fdb_hw_entry_hit(struct net_bridge_fdb_entry *f,
++			     struct net_device *br_dev)
++{
++#if IS_ENABLED(CONFIG_PPA)
++	typeof(ppa_hook_bridge_entry_hit_time_fn) hit_time_fn;
++
++	hit_time_fn = READ_ONCE(ppa_hook_bridge_entry_hit_time_fn);
++	if (!hit_time_fn)
++		return false;
++
++	return hit_time_fn(f->key.addr.addr, br_dev, NULL) ==
++	       PPA_HOOK_BRIDGE_ENTRY_HIT;
++#else
++	return false;
++#endif
++}
++
+ void br_fdb_cleanup(struct work_struct *work)
+ {
+ 	struct net_bridge *br = container_of(work, struct net_bridge,
+@@ -573,6 +591,10 @@ void br_fdb_cleanup(struct work_struct *
+ 
+ 		if (time_after(this_timer, now)) {
+ 			work_delay = min(work_delay, this_timer - now);
++		} else if (!test_bit(BR_FDB_LOCAL, &f->flags) &&
++			   fdb_hw_entry_hit(f, br->dev)) {
++			WRITE_ONCE(f->updated, now);
++			work_delay = min(work_delay, delay);
+ 		} else {
+ 			spin_lock_bh(&br->hash_lock);
+ 			if (!hlist_unhashed(&f->fdb_node))
+--- a/net/bridge/br_forward.c
++++ b/net/bridge/br_forward.c
+@@ -15,6 +15,7 @@
+ #include <linux/skbuff.h>
+ #include <linux/if_vlan.h>
+ #include <linux/netfilter_bridge.h>
++#include <net/netevent.h>
+ #include "br_private.h"
+ 
+ /* Don't forward packets to originating port or forwarding disabled */
+@@ -209,6 +210,7 @@ void br_flood(struct net_bridge *br, str
+ 
+ 	br_tc_skb_miss_set(skb, pkt_type != BR_PKT_BROADCAST);
+ 
++	call_netevent_notifiers(NETEVENT_BR_FLOOD, skb);
+ 	list_for_each_entry_rcu(p, &br->port_list, list) {
+ 		/* Do not flood unicast traffic to ports that turn it off, nor
+ 		 * other traffic if flood off, except for traffic we originate
+--- a/net/bridge/netfilter/ebtables.c
++++ b/net/bridge/netfilter/ebtables.c
+@@ -24,6 +24,7 @@
+ #include <linux/cpumask.h>
+ #include <linux/audit.h>
+ #include <net/sock.h>
++#include <net/netevent.h>
+ #include <net/netns/generic.h>
+ /* needed for logical [in,out]-dev filtering */
+ #include "../br_private.h"
+@@ -234,7 +235,7 @@ unsigned int ebt_do_table(void *priv, st
+ 			goto letscontinue;
+ 		if (acpar.hotdrop) {
+ 			read_unlock_bh(&table->lock);
+-			return NF_DROP;
++			goto letsdrop;
+ 		}
+ 
+ 		ADD_COUNTER(*(counter_base + i), skb->len, 1);
+@@ -259,7 +260,7 @@ unsigned int ebt_do_table(void *priv, st
+ 		}
+ 		if (verdict == EBT_DROP) {
+ 			read_unlock_bh(&table->lock);
+-			return NF_DROP;
++			goto letsdrop;
+ 		}
+ 		if (verdict == EBT_RETURN) {
+ letsreturn:
+@@ -283,7 +284,7 @@ letsreturn:
+ 
+ 		if (WARN(verdict < 0, "bogus standard verdict\n")) {
+ 			read_unlock_bh(&table->lock);
+-			return NF_DROP;
++			goto letsdrop;
+ 		}
+ 
+ 		/* jump to a udc */
+@@ -295,7 +296,7 @@ letsreturn:
+ 
+ 		if (WARN(chaininfo->distinguisher, "jump to non-chain\n")) {
+ 			read_unlock_bh(&table->lock);
+-			return NF_DROP;
++			goto letsdrop;
+ 		}
+ 
+ 		nentries = chaininfo->nentries;
+@@ -316,6 +317,8 @@ letscontinue:
+ 		return NF_ACCEPT;
+ 	}
+ 	read_unlock_bh(&table->lock);
++letsdrop:
++	call_netevent_notifiers(NETEVENT_EBT_DO_TABLE_DROP, skb);
+ 	return NF_DROP;
+ }
+ 
+--- a/net/core/Makefile
++++ b/net/core/Makefile
+@@ -22,6 +22,7 @@ obj-y += net-sysfs.o
+ obj-y += hotdata.o
+ obj-y += netdev_rx_queue.o
+ obj-y += netdev_queues.o
++obj-$(CONFIG_PPA) += ppa_hooks.o
+ obj-$(CONFIG_PAGE_POOL) += page_pool.o page_pool_user.o
+ obj-$(CONFIG_PROC_FS) += net-procfs.o
+ obj-$(CONFIG_NET_PKTGEN) += pktgen.o
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -161,8 +161,10 @@
+ #include <net/page_pool/types.h>
+ #include <net/page_pool/helpers.h>
+ #include <net/page_pool/memory_provider.h>
++#include <net/ppa_hooks.h>
+ #include <net/rps.h>
+ #include <linux/phy_link_topology.h>
++#include <linux/extmark.h>
+ 
+ #include "dev.h"
+ #include "devmem.h"
+@@ -3887,7 +3889,8 @@ static int xmit_one(struct sk_buff *skb,
+ 	unsigned int len;
+ 	int rc;
+ 
+-	if (dev_nit_active_rcu(dev))
++	if (dev_nit_active_rcu(dev) &&
++	    !(skb_extmark_get(skb) & FILTERTAP_MASK))
+ 		dev_queue_xmit_nit(skb, dev);
+ 
+ #ifdef CONFIG_ETHERNET_PACKET_MANGLE
+@@ -6645,7 +6648,8 @@ static int process_backlog(struct napi_s
+ 		while ((skb = __skb_dequeue(&sd->process_queue))) {
+ 			local_unlock_nested_bh(&softnet_data.process_queue_bh_lock);
+ 			rcu_read_lock();
+-			__netif_receive_skb(skb);
++			if (!ppa_sw_fastpath_send(skb))
++				__netif_receive_skb(skb);
+ 			rcu_read_unlock();
+ 			if (++work >= quota) {
+ 				rps_input_queue_head_add(sd, work);
+--- a/net/core/gro.c
++++ b/net/core/gro.c
+@@ -3,6 +3,7 @@
+ #include <net/gro.h>
+ #include <net/dst_metadata.h>
+ #include <net/busy_poll.h>
++#include <net/ppa_hooks.h>
+ #include <trace/events/net.h>
+ #include <linux/skbuff_ref.h>
+ 
+@@ -648,6 +649,9 @@ gro_result_t gro_receive_skb(struct gro_
+ {
+ 	gro_result_t ret;
+ 
++	if (ppa_sw_fastpath_send(skb))
++		return GRO_NORMAL;
++
+ 	__skb_mark_napi_id(skb, gro);
+ 	trace_napi_gro_receive_entry(skb);
+ 
+--- /dev/null
++++ b/net/core/ppa_hooks.c
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/export.h>
++#include <linux/netdevice.h>
++#include <net/ppa_hooks.h>
++
++int32_t (*ppa_hook_bridge_entry_hit_time_fn)(uint8_t *mac_addr,
++					     struct net_device *brif,
++					     uint32_t *p_hit_time);
++EXPORT_SYMBOL(ppa_hook_bridge_entry_hit_time_fn);
++
++int32_t (*ppa_ppp_get_chan_info_fn)(struct net_device *ppp_dev,
++				    struct ppp_channel **chan);
++EXPORT_SYMBOL(ppa_ppp_get_chan_info_fn);
++
++int32_t (*ppa_check_pppoe_addr_valid_fn)(struct net_device *dev,
++					 struct pppoe_addr *pa);
++EXPORT_SYMBOL(ppa_check_pppoe_addr_valid_fn);
++
++#if IS_ENABLED(CONFIG_PPA_API_SW_FASTPATH)
++int32_t (*ppa_hook_sw_fastpath_send_fn)(struct sk_buff *skb);
++EXPORT_SYMBOL(ppa_hook_sw_fastpath_send_fn);
++#endif
++
++#if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
++int32_t (*ppa_sw_litepath_tcp_send_hook)(struct sk_buff *skb);
++EXPORT_SYMBOL(ppa_sw_litepath_tcp_send_hook);
++#endif
++
++#if IS_ENABLED(CONFIG_PPA_UDP_LITEPATH)
++int32_t (*ppa_sw_litepath_udp_send_hook)(struct sk_buff *skb);
++EXPORT_SYMBOL(ppa_sw_litepath_udp_send_hook);
++#endif
+--- a/net/ipv4/netfilter/ip_tables.c
++++ b/net/ipv4/netfilter/ip_tables.c
+@@ -16,6 +16,7 @@
+ #include <linux/module.h>
+ #include <net/ip.h>
+ #include <net/compat.h>
++#include <net/netevent.h>
+ #include <linux/uaccess.h>
+ #include <linux/mutex.h>
+ #include <linux/proc_fs.h>
+@@ -356,6 +357,9 @@ ipt_do_table(void *priv,
+ 	xt_write_recseq_end(addend);
+ 	local_bh_enable();
+ 
++	if (acpar.hotdrop || verdict == NF_DROP)
++		call_netevent_notifiers(NETEVENT_IPT_DO_TABLE_DROP, skb);
++
+ 	if (acpar.hotdrop)
+ 		return NF_DROP;
+ 	else return verdict;
+--- a/net/ipv4/route.c
++++ b/net/ipv4/route.c
+@@ -1821,6 +1821,7 @@ static void ip_handle_martian_source(str
+ 				     __be32 saddr)
+ {
+ 	RT_CACHE_STAT_INC(in_martian_src);
++	call_netevent_notifiers(NETEVENT_IPV4_MARTIAN_SRC, skb);
+ #ifdef CONFIG_IP_ROUTE_VERBOSE
+ 	if (IN_DEV_LOG_MARTIANS(in_dev) && net_ratelimit()) {
+ 		/*
+@@ -2505,6 +2506,7 @@ no_route:
+ 	 */
+ martian_destination:
+ 	RT_CACHE_STAT_INC(in_martian_dst);
++	call_netevent_notifiers(NETEVENT_IPV4_MARTIAN_DST, skb);
+ #ifdef CONFIG_IP_ROUTE_VERBOSE
+ 	if (IN_DEV_LOG_MARTIANS(in_dev))
+ 		net_warn_ratelimited("martian destination %pI4 from %pI4, dev %s\n",
+--- a/net/ipv4/tcp_output.c
++++ b/net/ipv4/tcp_output.c
+@@ -48,6 +48,7 @@
+ #include <linux/module.h>
+ #include <linux/static_key.h>
+ #include <linux/skbuff_ref.h>
++#include <net/ppa_hooks.h>
+ 
+ #include <trace/events/tcp.h>
+ 
+@@ -1436,6 +1437,26 @@ INDIRECT_CALLABLE_DECLARE(int ip_queue_x
+ INDIRECT_CALLABLE_DECLARE(int inet6_csk_xmit(struct sock *sk, struct sk_buff *skb, struct flowi *fl));
+ INDIRECT_CALLABLE_DECLARE(void tcp_v4_send_check(struct sock *sk, struct sk_buff *skb));
+ 
++#if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
++static int tcp_litepath_xmit(struct sk_buff *skb)
++{
++	typeof(ppa_sw_litepath_tcp_send_hook) send_hook;
++
++	if (unlikely(TCP_SKB_CB(skb)->tcp_flags &
++		     (TCPHDR_RST | TCPHDR_SYN | TCPHDR_FIN)))
++		return -EOPNOTSUPP;
++
++	send_hook = READ_ONCE(ppa_sw_litepath_tcp_send_hook);
++	if (!send_hook)
++		return -EOPNOTSUPP;
++
++	memset(skb->cb, 0, max(sizeof(struct inet_skb_parm),
++			       sizeof(struct inet6_skb_parm)));
++
++	return send_hook(skb);
++}
++#endif
++
+ /* This routine actually transmits TCP packets queued in by
+  * tcp_do_sendmsg().  This is used by both the initial
+  * transmission and possible later retransmissions.
+@@ -1624,6 +1645,12 @@ static int __tcp_transmit_skb(struct soc
+ 
+ 	/* Leave earliest departure time in skb->tstamp (skb->skb_mstamp_ns) */
+ 
++#if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
++	err = tcp_litepath_xmit(skb);
++	if (!err)
++		goto xmit_done;
++#endif
++
+ 	/* Cleanup our debris for IP stacks */
+ 	memset(skb->cb, 0, max(sizeof(struct inet_skb_parm),
+ 			       sizeof(struct inet6_skb_parm)));
+@@ -1634,6 +1661,9 @@ static int __tcp_transmit_skb(struct soc
+ 				 inet6_csk_xmit, ip_queue_xmit,
+ 				 sk, skb, &inet->cork.fl);
+ 
++#if IS_ENABLED(CONFIG_PPA_TCP_LITEPATH)
++xmit_done:
++#endif
+ 	if (unlikely(err > 0)) {
+ 		tcp_enter_cwr(sk);
+ 		err = net_xmit_eval(err);
+--- a/net/ipv4/udp.c
++++ b/net/ipv4/udp.c
+@@ -117,6 +117,7 @@
+ #include <net/addrconf.h>
+ #include <net/udp_tunnel.h>
+ #include <net/gro.h>
++#include <net/ppa_hooks.h>
+ #if IS_ENABLED(CONFIG_IPV6)
+ #include <net/ipv6_stubs.h>
+ #endif
+@@ -1210,6 +1211,11 @@ csum_partial:
+ 		uh->check = CSUM_MANGLED_0;
+ 
+ send:
++	if (ppa_udp_litepath_send(skb)) {
++		UDP_INC_STATS(sock_net(sk), UDP_MIB_OUTDATAGRAMS, is_udplite);
++		return 0;
++	}
++
+ 	err = ip_send_skb(sock_net(sk), skb);
+ 	if (err) {
+ 		if (err == -ENOBUFS &&
+--- a/net/ipv6/netfilter/ip6_tables.c
++++ b/net/ipv6/netfilter/ip6_tables.c
+@@ -20,6 +20,7 @@
+ #include <linux/poison.h>
+ #include <net/ipv6.h>
+ #include <net/compat.h>
++#include <net/netevent.h>
+ #include <linux/uaccess.h>
+ #include <linux/mutex.h>
+ #include <linux/proc_fs.h>
+@@ -374,6 +375,9 @@ ip6t_do_table(void *priv, struct sk_buff
+ 	xt_write_recseq_end(addend);
+ 	local_bh_enable();
+ 
++	if (acpar.hotdrop || verdict == NF_DROP)
++		call_netevent_notifiers(NETEVENT_IP6T_DO_TABLE_DROP, skb);
++
+ 	if (acpar.hotdrop)
+ 		return NF_DROP;
+ 	else return verdict;
+--- a/net/ipv6/udp.c
++++ b/net/ipv6/udp.c
+@@ -56,6 +56,7 @@
+ 
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <net/ppa_hooks.h>
+ #include <trace/events/skb.h>
+ #include "udp_impl.h"
+ 
+@@ -1451,6 +1452,11 @@ csum_partial:
+ 		uh->check = CSUM_MANGLED_0;
+ 
+ send:
++	if (ppa_udp_litepath_send(skb)) {
++		UDP6_INC_STATS(sock_net(sk), UDP_MIB_OUTDATAGRAMS, is_udplite);
++		return 0;
++	}
++
+ 	err = ip6_send_skb(skb);
+ 	if (err) {
+ 		if (err == -ENOBUFS && !inet6_test_bit(RECVERR6, sk)) {
+--- a/net/netfilter/core.c
++++ b/net/netfilter/core.c
+@@ -23,6 +23,7 @@
+ #include <linux/mm.h>
+ #include <linux/rcupdate.h>
+ #include <net/net_namespace.h>
++#include <net/netevent.h>
+ #include <net/netfilter/nf_queue.h>
+ #include <net/sock.h>
+ 
+@@ -625,6 +626,8 @@ int nf_hook_slow(struct sk_buff *skb, st
+ 		case NF_ACCEPT:
+ 			break;
+ 		case NF_DROP:
++			call_netevent_notifiers(NETEVENT_NF_HOOK_SLOW_DROP,
++						skb);
+ 			kfree_skb_reason(skb,
+ 					 SKB_DROP_REASON_NETFILTER_DROP);
+ 			ret = NF_DROP_GETERR(verdict);
+--- a/net/netfilter/nfnetlink_queue.c
++++ b/net/netfilter/nfnetlink_queue.c
+@@ -33,6 +33,7 @@
+ #include <linux/ip.h>
+ #include <linux/list.h>
+ #include <linux/sctp.h>
++#include <net/netevent.h>
+ #include <linux/cgroup-defs.h>
+ #include <linux/rhashtable.h>
+ #include <linux/jhash.h>
+@@ -400,6 +401,7 @@ next_hook:
+ 	case NF_STOLEN:
+ 		break;
+ 	default:
++		call_netevent_notifiers(NETEVENT_NF_REINJECT_DROP, skb);
+ 		kfree_skb(skb);
+ 	}
+ 

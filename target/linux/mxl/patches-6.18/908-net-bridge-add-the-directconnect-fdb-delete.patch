@@ -1,0 +1,100 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: bridge: let the MaxLinear DirectConnect datapath delete forwarding entries
+
+The MaxLinear DirectConnect datapath is the interface between a Wi-Fi
+driver and the packet accelerator of the Lightning Mountain SoC. When a
+station leaves a wireless interface, the datapath removes the sessions
+of the station from the accelerator and must also remove the MAC address
+from the forwarding table of the bridge. Otherwise the bridge sends the
+frames for a station that roamed to another port to the old port until
+the entry ages out.
+
+Add dc_dp_br_fdb_delete() for this, as the vendor kernel has it. It
+deletes the entry of one address on VLAN 0 of a bridge port, or all
+dynamic entries of the port if the caller gives no address.
+__br_fdb_delete() reports in 6.18 whether it sent a notification; the
+function has no use for the answer.
+
+The function depends on the new symbol DIRECTCONNECT_DP_API. The vendor
+kernel defines this symbol in drivers/net/directconnect_dp/Kconfig, a
+directory that holds no code. The DirectConnect modules are outside of
+the kernel tree, so the symbol moves to net/Kconfig, next to the other
+MaxLinear symbols, and keeps its type.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/linux/if_bridge.h
++++ b/include/linux/if_bridge.h
+@@ -121,6 +121,10 @@ extern void (*mcast_helper_br_learning_h
+ 					     unsigned long flags, u8 *mac);
+ #endif
+ 
++#if IS_ENABLED(CONFIG_BRIDGE) && IS_ENABLED(CONFIG_DIRECTCONNECT_DP_API)
++int dc_dp_br_fdb_delete(struct net_device *dev, const unsigned char *addr);
++#endif
++
+ #if IS_ENABLED(CONFIG_BRIDGE) && IS_ENABLED(CONFIG_BRIDGE_VLAN_FILTERING)
+ bool br_vlan_enabled(const struct net_device *dev);
+ int br_vlan_get_pvid(const struct net_device *dev, u16 *p_pvid);
+--- a/net/Kconfig
++++ b/net/Kconfig
+@@ -103,6 +103,14 @@ config MCAST_HELPER_REG
+ 	  MaxLinear multicast helper. The code is a module outside of the
+ 	  kernel tree.
+ 
++config DIRECTCONNECT_DP_API
++	tristate "MaxLinear DirectConnect datapath API"
++	help
++	  This lets the MaxLinear DirectConnect datapath delete the bridge
++	  forwarding entries of a station that left a wireless interface.
++	  The DirectConnect datapath itself is a set of modules outside of
++	  the kernel tree.
++
+ config PPA
+ 	bool "MaxLinear PPA hooks"
+ 	help
+--- a/net/bridge/br_fdb.c
++++ b/net/bridge/br_fdb.c
+@@ -1503,6 +1503,42 @@ int br_fdb_delete(struct ndmsg *ndm, str
+ 	return err;
+ }
+ 
++#if IS_ENABLED(CONFIG_DIRECTCONNECT_DP_API)
++/**
++ * dc_dp_br_fdb_delete - delete forwarding entries of a bridge port
++ * @dev: bridge port device
++ * @addr: MAC address of the entry on VLAN 0, or NULL for all dynamic
++ *	  entries of the port
++ *
++ * Return: 0 on success, -EINVAL if @dev is not a bridge port, -ENOENT if
++ * the port has no entry for @addr.
++ */
++int dc_dp_br_fdb_delete(struct net_device *dev, const unsigned char *addr)
++{
++	struct net_bridge_port *p;
++	bool notified = false;
++	int err = 0;
++
++	if (!dev)
++		return -EINVAL;
++
++	p = br_port_get_rcu(dev);
++	if (!p) {
++		pr_info("bridge: %s not a bridge port\n",
++			dev->name);
++		return -EINVAL;
++	}
++
++	if (addr)
++		err = __br_fdb_delete(p->br, p, addr, 0, &notified);
++	else
++		br_fdb_delete_by_port(p->br, p, 0, 0);
++
++	return err;
++}
++EXPORT_SYMBOL(dc_dp_br_fdb_delete);
++#endif
++
+ int br_fdb_sync_static(struct net_bridge *br, struct net_bridge_port *p)
+ {
+ 	struct net_bridge_fdb_entry *f, *tmp;

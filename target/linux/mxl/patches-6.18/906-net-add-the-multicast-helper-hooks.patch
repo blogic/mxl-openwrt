@@ -1,0 +1,452 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: add the hooks of the MaxLinear multicast helper
+
+Port of the vendor UPDK 9.1.100 changes to the skb core and the bridge
+for the MaxLinear multicast helper. MCAST_HELPER and MCAST_HELPER_REG
+become symbols of net/Kconfig, because the multicast helper is a module
+outside of the kernel tree.
+
+The new field mc_gid of struct sk_buff holds the index of the multicast
+group of a frame. The multicast helper stores it, and the drivers read
+it on transmit through mcast_helper_get_skb_gid().
+
+br_multicast_flood() calls mcast_helper_br_learning_hook for each port
+group that receives a multicast UDP frame, with the frame, the member
+device, the flags of the ingress port and the MAC address of the host
+that joined. The multicast helper module (mcast_helper.ko) sets the
+pointer. It learns the stream from the frame and stores the index of
+its group in skb->mc_gid, which the drivers and the PPA read to
+accelerate the stream. The call comes before the frame goes to the
+member port, and only for a port group whose port did get the frame.
+IGMP and MLD frames are not passed on. The bridge reads the pointer
+once for each call, so that the module can clear it while frames are
+flooded. The pointer is declared in include/linux/if_bridge.h; the
+vendor kernel has no declaration of it.
+
+While the multicast helper module has set its hook,
+br_port_group_equal() makes the bridge keep one port group for each
+host that joins a group, on every port, as it does without the helper
+only for a port with multicast to unicast. The vendor kernel does this
+at build time; here it depends on the hook, so that a kernel built with
+MCAST_HELPER behaves as the upstream bridge when the module is not
+loaded. The
+flood path passes the MAC address of the port group to the multicast
+helper, which needs the address of each member host of a stream.
+
+The registration part of the multicast helper calls the new function
+br_multicast_handle_new_sta() when a driver reports a new station on a
+bridge port (MCH_F_NEW_STA, used by the WLAN driver). If the bridge is
+the querier and the port has a group that is not permanent and can be
+accelerated, the bridge sends a general IGMP query and a general MLD
+query on that port two seconds later. A station that connected again
+then reports its groups at once, and the bridge does not wait for the
+next periodic query. The delay limits the number of queries when
+stations reconnect in a burst. A group can be accelerated if it is not
+in 224.0.0.0/24 and not the SSDP group 239.255.255.250, or for IPv6 if
+it has global scope. Changes to the vendor code: the two timer
+functions share one function, the IPv6 scope test uses
+IPV6_ADDR_MC_SCOPE() and not private macros, and
+include/linux/if_bridge.h declares the function, which the vendor
+kernel does not.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/linux/if_bridge.h
++++ b/include/linux/if_bridge.h
+@@ -80,6 +80,7 @@ bool br_multicast_has_querier_adjacent(s
+ bool br_multicast_has_router_adjacent(struct net_device *dev, int proto);
+ bool br_multicast_enabled(const struct net_device *dev);
+ bool br_multicast_router(const struct net_device *dev);
++void br_multicast_handle_new_sta(struct net_device *dev, const u8 *src);
+ #else
+ static inline int br_multicast_list_adjacent(struct net_device *dev,
+ 					     struct list_head *br_ip_list)
+@@ -113,6 +114,13 @@ static inline bool br_multicast_router(c
+ }
+ #endif
+ 
++#if IS_ENABLED(CONFIG_BRIDGE) && IS_ENABLED(CONFIG_BRIDGE_IGMP_SNOOPING) && \
++	IS_ENABLED(CONFIG_MCAST_HELPER)
++extern void (*mcast_helper_br_learning_hook)(struct sk_buff *skb,
++					     struct net_device *mem_dev,
++					     unsigned long flags, u8 *mac);
++#endif
++
+ #if IS_ENABLED(CONFIG_BRIDGE) && IS_ENABLED(CONFIG_BRIDGE_VLAN_FILTERING)
+ bool br_vlan_enabled(const struct net_device *dev);
+ int br_vlan_get_pvid(const struct net_device *dev, u16 *p_pvid);
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -1111,6 +1111,9 @@ struct sk_buff {
+ #if IS_ENABLED(CONFIG_NETWORK_EXTMARK)
+ 	__u32			extmark;
+ #endif
++#if IS_ENABLED(CONFIG_MCAST_HELPER)
++	int			mc_gid;
++#endif
+ 
+ 	); /* end headers group */
+ 
+--- a/net/Kconfig
++++ b/net/Kconfig
+@@ -89,6 +89,20 @@ config NETWORK_EXTMARK
+ 	  This enables extended marking in sk_buff structure. This is
+ 	  an extension of nfmark.
+ 
++config MCAST_HELPER
++	tristate "MaxLinear multicast helper"
++	help
++	  This adds the multicast group index to struct sk_buff and the
++	  learning hook of the MaxLinear multicast helper to the bridge.
++	  The helper itself is a module outside of the kernel tree.
++
++config MCAST_HELPER_REG
++	tristate "MaxLinear multicast helper registration"
++	help
++	  This is the symbol of the registration interface of the
++	  MaxLinear multicast helper. The code is a module outside of the
++	  kernel tree.
++
+ config PPA
+ 	bool "MaxLinear PPA hooks"
+ 	help
+--- a/net/bridge/br_forward.c
++++ b/net/bridge/br_forward.c
+@@ -18,6 +18,40 @@
+ #include <net/netevent.h>
+ #include "br_private.h"
+ 
++#if IS_ENABLED(CONFIG_MCAST_HELPER) && IS_ENABLED(CONFIG_BRIDGE_IGMP_SNOOPING)
++void (*mcast_helper_br_learning_hook)(struct sk_buff *skb,
++				      struct net_device *mem_dev,
++				      unsigned long flags, u8 *mac);
++EXPORT_SYMBOL(mcast_helper_br_learning_hook);
++
++static void mcast_helper_learning(struct sk_buff *skb,
++				  struct net_device *mem_dev, u8 *host_mac)
++{
++	typeof(mcast_helper_br_learning_hook) learning_hook;
++	struct net_bridge_port *iif_port;
++	unsigned long port_flag = 0;
++
++	learning_hook = READ_ONCE(mcast_helper_br_learning_hook);
++	if (!mem_dev || !host_mac || !learning_hook)
++		return;
++
++	if (!is_valid_ether_addr(host_mac))
++		return;
++
++	if (netif_is_bridge_port(skb->dev)) {
++		iif_port = br_port_get_rcu(skb->dev);
++		if (iif_port)
++			port_flag = iif_port->flags;
++	}
++
++	if ((skb->protocol == htons(ETH_P_IP) &&
++	     ip_hdr(skb)->protocol == IPPROTO_UDP) ||
++	    (skb->protocol == htons(ETH_P_IPV6) &&
++	     ipv6_hdr(skb)->nexthdr == IPPROTO_UDP))
++		learning_hook(skb, mem_dev, port_flag, host_mac);
++}
++#endif
++
+ /* Don't forward packets to originating port or forwarding disabled */
+ static inline int should_deliver(const struct net_bridge_port *p,
+ 				 const struct sk_buff *skb)
+@@ -306,6 +340,10 @@ void br_multicast_flood(struct net_bridg
+ 	struct net_bridge_port_group *p;
+ 	bool allow_mode_include = true;
+ 	struct hlist_node *rp;
++#if IS_ENABLED(CONFIG_MCAST_HELPER)
++	u8 igmp_type = br_multicast_igmp_type(skb);
++	u8 *host_mac = NULL;
++#endif
+ 
+ 	rp = br_multicast_get_first_rport_node(brmctx, skb);
+ 
+@@ -341,6 +379,11 @@ void br_multicast_flood(struct net_bridg
+ 			port = rport;
+ 		}
+ 
++#if IS_ENABLED(CONFIG_MCAST_HELPER)
++		if (!igmp_type && prev && host_mac)
++			mcast_helper_learning(skb, prev->dev, host_mac);
++#endif
++
+ 		prev = maybe_deliver(prev, port, skb, local_orig);
+ 		if (IS_ERR(prev)) {
+ 			reason = PTR_ERR(prev) == -ENOMEM ? SKB_DROP_REASON_NOMEM :
+@@ -348,6 +391,14 @@ void br_multicast_flood(struct net_bridg
+ 			goto out;
+ 		}
+ delivered:
++#if IS_ENABLED(CONFIG_MCAST_HELPER)
++		if (p && prev == port &&
++		    (unsigned long)lport >= (unsigned long)rport)
++			host_mac = p->eth_addr;
++		else
++			host_mac = NULL;
++#endif
++
+ 		if ((unsigned long)lport >= (unsigned long)port)
+ 			p = rcu_dereference(p->next);
+ 		if ((unsigned long)rport >= (unsigned long)port)
+@@ -357,6 +408,11 @@ delivered:
+ 	if (!prev)
+ 		goto out;
+ 
++#if IS_ENABLED(CONFIG_MCAST_HELPER)
++	if (!igmp_type && host_mac)
++		mcast_helper_learning(skb, prev->dev, host_mac);
++#endif
++
+ 	if (local_rcv)
+ 		deliver_clone(prev, skb, local_orig);
+ 	else
+--- a/net/bridge/br_multicast.c
++++ b/net/bridge/br_multicast.c
+@@ -285,7 +285,8 @@ static bool br_port_group_equal(struct n
+ 	if (p->key.port != port)
+ 		return false;
+ 
+-	if (!(port->flags & BR_MULTICAST_TO_UNICAST))
++	if (!(port->flags & BR_MULTICAST_TO_UNICAST) &&
++	    !br_mcast_helper_active())
+ 		return true;
+ 
+ 	return ether_addr_equal(src, p->eth_addr);
+@@ -2017,6 +2018,143 @@ static int br_mc_disabled_update(struct
+ 	return switchdev_port_attr_set(dev, &attr, extack);
+ }
+ 
++static void br_multicast_port_sta_query_send(struct net_bridge_mcast_port *pmctx,
++					     struct bridge_mcast_sta_query *query,
++					     __be16 proto)
++{
++	struct net_bridge *br = pmctx->port->br;
++	struct net_bridge_mcast *brmctx;
++	struct br_ip group = {};
++
++	spin_lock(&br->multicast_lock);
++	query->delay_time = 0;
++	if (br_multicast_port_ctx_state_stopped(pmctx))
++		goto out;
++
++	brmctx = br_multicast_port_ctx_get_global(pmctx);
++	if (!br_multicast_ctx_should_use(brmctx, pmctx) ||
++	    !br_opt_get(brmctx->br, BROPT_MULTICAST_ENABLED) ||
++	    !brmctx->multicast_querier)
++		goto out;
++
++	group.proto = proto;
++	__br_multicast_send_query(brmctx, pmctx, NULL, NULL, &group, false,
++				  0, NULL);
++
++out:
++	spin_unlock(&br->multicast_lock);
++}
++
++static void br_ip4_multicast_port_sta_query_expired(struct timer_list *t)
++{
++	struct net_bridge_mcast_port *pmctx = timer_container_of(pmctx, t,
++								 ip4_sta_query.timer);
++
++	br_multicast_port_sta_query_send(pmctx, &pmctx->ip4_sta_query,
++					 htons(ETH_P_IP));
++}
++
++#if IS_ENABLED(CONFIG_IPV6)
++static void br_ip6_multicast_port_sta_query_expired(struct timer_list *t)
++{
++	struct net_bridge_mcast_port *pmctx = timer_container_of(pmctx, t,
++								 ip6_sta_query.timer);
++
++	br_multicast_port_sta_query_send(pmctx, &pmctx->ip6_sta_query,
++					 htons(ETH_P_IPV6));
++}
++#endif
++
++static bool br_multicast_group_is_accelerable(const struct br_ip *group)
++{
++	if (group->proto == htons(ETH_P_IP))
++		return !ipv4_is_local_multicast(group->dst.ip4) &&
++		       group->dst.ip4 != htonl(BR_IP4_SSDP_GROUP);
++#if IS_ENABLED(CONFIG_IPV6)
++	if (group->proto == htons(ETH_P_IPV6))
++		return ipv6_addr_is_multicast(&group->dst.ip6) &&
++		       IPV6_ADDR_MC_SCOPE(&group->dst.ip6) ==
++		       IPV6_ADDR_SCOPE_GLOBAL;
++#endif
++	return true;
++}
++
++static bool br_multicast_port_has_accelerable_group(struct net_bridge_port *port)
++{
++	struct net_bridge_port_group *pg;
++
++	hlist_for_each_entry(pg, &port->mglist, mglist) {
++		if (pg->flags & MDB_PG_FLAGS_PERMANENT)
++			continue;
++		if (br_multicast_group_is_accelerable(&pg->key.addr))
++			return true;
++	}
++
++	return false;
++}
++
++static void br_multicast_sta_query_schedule(struct bridge_mcast_sta_query *query)
++{
++	if (query->delay_time)
++		return;
++
++	query->delay_time = BR_MCAST_STA_QUERY_DELAY;
++	mod_timer(&query->timer, jiffies + query->delay_time * HZ);
++}
++
++/**
++ * br_multicast_handle_new_sta - query a bridge port after a station joined it
++ * @dev: bridge port device that the station is connected to
++ * @src: MAC address of the station
++ *
++ * If the bridge is the querier and the port has a group that can be
++ * accelerated, send a general IGMP and MLD query on the port after a delay
++ * of two seconds, so that a station that connected again reports its groups.
++ */
++void br_multicast_handle_new_sta(struct net_device *dev, const u8 *src)
++{
++	struct net_bridge_mcast_port *pmctx;
++	struct net_bridge_mcast *brmctx;
++	struct net_bridge_port *port;
++	struct net_bridge *br;
++
++	rcu_read_lock();
++	if (!netif_is_bridge_port(dev))
++		goto rcu_unlock;
++
++	port = br_port_get_rcu(dev);
++	if (!port)
++		goto rcu_unlock;
++
++	br = port->br;
++	spin_lock_bh(&br->multicast_lock);
++
++	brmctx = &br->multicast_ctx;
++	pmctx = &port->multicast_ctx;
++	if (br_multicast_port_ctx_state_stopped(pmctx))
++		goto mc_unlock;
++
++	if (!br_multicast_ctx_should_use(brmctx, pmctx) ||
++	    !br_opt_get(br, BROPT_MULTICAST_ENABLED) ||
++	    !brmctx->multicast_querier)
++		goto mc_unlock;
++
++	if (!br_multicast_port_has_accelerable_group(port))
++		goto mc_unlock;
++
++	br_multicast_sta_query_schedule(&pmctx->ip4_sta_query);
++#if IS_ENABLED(CONFIG_IPV6)
++	br_multicast_sta_query_schedule(&pmctx->ip6_sta_query);
++#endif
++
++mc_unlock:
++	spin_unlock_bh(&br->multicast_lock);
++
++rcu_unlock:
++	rcu_read_unlock();
++}
++EXPORT_SYMBOL_GPL(br_multicast_handle_new_sta);
++
+ void br_multicast_port_ctx_init(struct net_bridge_port *port,
+ 				struct net_bridge_vlan *vlan,
+ 				struct net_bridge_mcast_port *pmctx)
+@@ -2028,11 +2166,15 @@ void br_multicast_port_ctx_init(struct n
+ 		    br_ip4_multicast_router_expired, 0);
+ 	timer_setup(&pmctx->ip4_own_query.timer,
+ 		    br_ip4_multicast_port_query_expired, 0);
++	timer_setup(&pmctx->ip4_sta_query.timer,
++		    br_ip4_multicast_port_sta_query_expired, 0);
+ #if IS_ENABLED(CONFIG_IPV6)
+ 	timer_setup(&pmctx->ip6_mc_router_timer,
+ 		    br_ip6_multicast_router_expired, 0);
+ 	timer_setup(&pmctx->ip6_own_query.timer,
+ 		    br_ip6_multicast_port_query_expired, 0);
++	timer_setup(&pmctx->ip6_sta_query.timer,
++		    br_ip6_multicast_port_sta_query_expired, 0);
+ #endif
+ 	/* initialize mdb_n_entries if a new port vlan is being created */
+ 	if (vlan) {
+@@ -2055,8 +2197,10 @@ void br_multicast_port_ctx_deinit(struct
+ 
+ #if IS_ENABLED(CONFIG_IPV6)
+ 	timer_delete_sync(&pmctx->ip6_mc_router_timer);
++	timer_delete_sync(&pmctx->ip6_sta_query.timer);
+ #endif
+ 	timer_delete_sync(&pmctx->ip4_mc_router_timer);
++	timer_delete_sync(&pmctx->ip4_sta_query.timer);
+ 
+ 	spin_lock_bh(&br->multicast_lock);
+ 	del |= br_ip6_multicast_rport_del(pmctx);
+@@ -2160,10 +2304,12 @@ static void __br_multicast_disable_port_
+ 	del |= br_ip4_multicast_rport_del(pmctx);
+ 	timer_delete(&pmctx->ip4_mc_router_timer);
+ 	timer_delete(&pmctx->ip4_own_query.timer);
++	timer_delete(&pmctx->ip4_sta_query.timer);
+ 	del |= br_ip6_multicast_rport_del(pmctx);
+ #if IS_ENABLED(CONFIG_IPV6)
+ 	timer_delete(&pmctx->ip6_mc_router_timer);
+ 	timer_delete(&pmctx->ip6_own_query.timer);
++	timer_delete(&pmctx->ip6_sta_query.timer);
+ #endif
+ 	br_multicast_rport_del_notify(pmctx, del);
+ }
+--- a/net/bridge/br_private.h
++++ b/net/bridge/br_private.h
+@@ -77,6 +77,23 @@ struct bridge_mcast_own_query {
+ 	u32			startup_sent;
+ };
+ 
++#define BR_MCAST_STA_QUERY_DELAY	2
++#define BR_IP4_SSDP_GROUP		0xEFFFFFFAU
++
++struct bridge_mcast_sta_query {
++	struct timer_list	timer;
++	unsigned long		delay_time;
++};
++
++static inline bool br_mcast_helper_active(void)
++{
++#if IS_ENABLED(CONFIG_BRIDGE_IGMP_SNOOPING) && IS_ENABLED(CONFIG_MCAST_HELPER)
++	return !!READ_ONCE(mcast_helper_br_learning_hook);
++#else
++	return false;
++#endif
++}
++
+ /* other querier */
+ struct bridge_mcast_other_query {
+ 	struct timer_list		timer;
+@@ -121,10 +138,12 @@ struct net_bridge_mcast_port {
+ 	struct net_bridge_vlan		*vlan;
+ 
+ 	struct bridge_mcast_own_query	ip4_own_query;
++	struct bridge_mcast_sta_query	ip4_sta_query;
+ 	struct timer_list		ip4_mc_router_timer;
+ 	struct hlist_node		ip4_rlist;
+ #if IS_ENABLED(CONFIG_IPV6)
+ 	struct bridge_mcast_own_query	ip6_own_query;
++	struct bridge_mcast_sta_query	ip6_sta_query;
+ 	struct timer_list		ip6_mc_router_timer;
+ 	struct hlist_node		ip6_rlist;
+ #endif /* IS_ENABLED(CONFIG_IPV6) */
+--- a/net/core/skbuff.c
++++ b/net/core/skbuff.c
+@@ -1668,6 +1668,9 @@ static void __copy_skb_header(struct sk_
+ #if IS_ENABLED(CONFIG_NETWORK_EXTMARK)
+ 	CHECK_SKB_FIELD(extmark);
+ #endif
++#if IS_ENABLED(CONFIG_MCAST_HELPER)
++	CHECK_SKB_FIELD(mc_gid);
++#endif
+ #ifdef CONFIG_NETWORK_SECMARK
+ 	CHECK_SKB_FIELD(secmark);
+ #endif
