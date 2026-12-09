@@ -1,0 +1,47 @@
+. /lib/functions/system.sh
+. /lib/functions/uci-defaults.sh
+
+mxl_setup_interfaces()
+{
+	local board="$1"
+
+	case "$board" in
+	mxl,mxl25641-hdk-6-softpath)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+		;;
+	esac
+}
+
+mxl_setup_macs()
+{
+	local board="$1"
+	local label_mac=""
+	local lan_mac=""
+	local wan_mac=""
+
+	case "$board" in
+	mxl,mxl25641-hdk-6-softpath)
+		label_mac=$(mmc_get_mac_ascii env_a ethaddr)
+		[ -n "$label_mac" ] || return
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;
+	esac
+
+	case "$board" in
+	mxl,mxl25641-hdk-6-softpath)
+		wan_mac="$label_mac"
+		;;
+	esac
+
+	[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
+	[ -n "$wan_mac" ] && ucidef_set_interface_macaddr "wan" "$wan_mac"
+	[ -n "$label_mac" ] && ucidef_set_label_macaddr "$label_mac"
+}
+
+board_config_update
+board=$(board_name)
+mxl_setup_interfaces "$board"
+mxl_setup_macs "$board"
+board_config_flush
+
+exit 0

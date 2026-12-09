@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Software path Ethernet of the MaxLinear Lightning Mountain (LGM) SoC
+ * family: the CPU port of the switch as a pair of DMA channels with
+ * descriptor rings in system memory.
+ */
+
+/ {
+	cpu_port: ethernet {
+		compatible = "maxlinear,lgm-eth";
+		dmas = <&dma1tx 0 0 16>, <&dma1tx 1 0 16>,
+		       <&dma1tx 2 0 16>, <&dma1tx 3 0 16>,
+		       <&dma1rx 0 0 16>, <&dma1rx 1 0 16>,
+		       <&dma1rx 2 0 16>, <&dma1rx 3 0 16>;
+		dma-names = "tx0", "tx1", "tx2", "tx3",
+			    "rx0", "rx1", "rx2", "rx3";
+		clocks = <&cgu0 LGM_GCLK_GSWIPO>, <&cgu0 LGM_GCLK_XPCS5>,
+			 <&cgu0 LGM_GCLK_CQEM>, <&cgu0 LGM_GCLK_PPV4>,
+			 <&cgu0 LGM_GCLK_IDMAT0>, <&cgu0 LGM_GCLK_IDMAT2>,
+			 <&cgu0 LGM_CLK_SERDES>;
+		clock-names = "switch", "xpcs", "cqm", "ppv4", "dma0tx",
+			      "dma2tx", "serdes";
+	};
+};
+
+&soc {
+	dma1rx: dma-controller@e7200000 {
+		compatible = "intel,lgm-dma1rx";
+		reg = <0xe7200000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_IDMAR1>;
+		resets = <&rcu0 0x70 0>;
+		reset-names = "ctrl";
+		interrupt-parent = <&ioapic1>;
+		interrupts = <84 1>;
+		#dma-cells = <3>;
+		dma-coherent;
+		intel,dma-poll-cnt = <2>;
+		intel,dma-byte-en;
+		intel,dma-dburst-wr;
+		mxl,dma-cpu-desc;
+	};
+
+	dma1tx: dma-controller@e7300000 {
+		compatible = "intel,lgm-dma1tx";
+		reg = <0xe7300000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_IDMAT1>;
+		resets = <&rcu0 0x70 2>;
+		reset-names = "ctrl";
+		interrupt-parent = <&ioapic1>;
+		interrupts = <83 1>;
+		#dma-cells = <3>;
+		dma-coherent;
+		intel,dma-poll-cnt = <2>;
+		intel,dma-byte-en;
+		mxl,dma-cpu-desc;
+	};
+
+	hsiol_xpcs0: ethernet-pcs@d0a42000 {
+		compatible = "maxlinear,lgm-xpcs";
+		reg = <0xd0a42000 0x400>;
+		clocks = <&cgu0 LGM_GCLK_XPCS0>;
+		phys = <&combophy0 0>;
+		maxlinear,xgmii-clock-gate = <&hsio1 0x130 0>;
+		status = "disabled";
+	};
+
+	wan_serdes: phy@e7840000 {
+		compatible = "maxlinear,lgm-wan-serdes";
+		reg = <0xe7840000 0x1000>, <0xe7800000 0x10000>,
+		      <0xe7843000 0x1000>;
+		reg-names = "shell", "cr", "app";
+		clocks = <&cgu0 LGM_CLK_SERDES>;
+		resets = <&rcu0 0x70 9>;
+		#phy-cells = <0>;
+		status = "disabled";
+	};
+
+	wan_xpcs: ethernet-pcs@e7842000 {
+		compatible = "maxlinear,lgm-wan-xpcs";
+		reg = <0xe7842000 0x400>;
+		phys = <&wan_serdes>;
+		status = "disabled";
+	};
+
+	gswip: switch@e7150000 {
+		compatible = "maxlinear,lgm-gswip";
+		reg = <0xe7150000 0x4000>, <0xe7140000 0x2000>,
+		      <0xe7142000 0x3000>;
+		reg-names = "core", "adaption", "lmac";
+		clocks = <&cgu0 LGM_GCLK_GSWIPO>;
+		clock-names = "switch";
+		resets = <&rcu0 0x70 8>;
+
+		gswip_ports: ethernet-ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@1 {
+				reg = <1>;
+				ethernet = <&cpu_port>;
+				phy-mode = "internal";
+
+				fixed-link {
+					speed = <10000>;
+					full-duplex;
+				};
+			};
+		};
+
+		gswip_mdio: mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+	};
+};

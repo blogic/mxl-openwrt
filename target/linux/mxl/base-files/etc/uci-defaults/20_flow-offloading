@@ -1,0 +1,10 @@
+. /lib/functions.sh
+
+[ "$(board_name)" = "mxl,mxl25641-hdk-6-softpath" ] || exit 0
+
+uci -q batch <<-EOT
+	set firewall.@defaults[0].flow_offloading='1'
+	commit firewall
+EOT
+
+exit 0

@@ -1,0 +1,20 @@
+#!/bin/sh
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+mxl,mxl25641-hdk-6-softpath)
+	ucidef_set_led_netdev "lan2-link" "LAN2 link" "e7150000.switch-mii:10:green:lan" "lan2" "link"
+	ucidef_set_led_netdev "lan2-act" "LAN2 activity" "e7150000.switch-mii:10:amber:lan" "lan2" "tx rx"
+	ucidef_set_led_netdev "lan3-link" "LAN3 link" "e7150000.switch-mii:11:green:lan" "lan3" "link"
+	ucidef_set_led_netdev "lan3-act" "LAN3 activity" "e7150000.switch-mii:11:amber:lan" "lan3" "tx rx"
+	ucidef_set_led_netdev "lan4-link" "LAN4 link" "e7150000.switch-mii:12:green:lan" "lan4" "link"
+	ucidef_set_led_netdev "lan4-act" "LAN4 activity" "e7150000.switch-mii:12:amber:lan" "lan4" "tx rx"
+	;;
+esac
+
+board_config_flush
+
+exit 0

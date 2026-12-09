@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+/dts-v1/;
+
+#include "urx641.dtsi"
+#include "lightning_mountain-softpath.dtsi"
+#include "mxl25641-hdk-6.dtsi"
+
+/ {
+	compatible = "mxl,mxl25641-hdk-6-softpath", "mxl,mxl25641-hdk-6",
+		     "mxl,urx641", "mxl,lgm", "intel,lgm";
+	model = "MaxLinear MxL25641-HDK-6 (software path)";
+
+	sfp_wan0: sfp-wan0 {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c2>;
+		los-gpios = <&gpio2 5 GPIO_ACTIVE_HIGH>;
+		mod-def0-gpios = <&gpio2 18 GPIO_ACTIVE_LOW>;
+		maximum-power-milliwatt = <3000>;
+		tx-disable-gpios = <&gpio2 9 GPIO_ACTIVE_HIGH>;
+		tx-fault-gpios = <&gpio2 8 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&gpio0 {
+	sfp-bosa-ctl-hog {
+		gpio-hog;
+		gpios = <31 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "sfp_bosa_ctl";
+	};
+};
+
+&pinctrl {
+	pinctrl_i2c2: i2c2-pins {
+		pins = <70>, <71>;
+		function = "I2C_PON";
+		pinmux = <1>, <1>;
+		groups = "I2C_PON";
+		drive-open-drain = <1>;
+	};
+};
+
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c2>;
+	status = "okay";
+};
+
+&wan_serdes {
+	status = "okay";
+};
+
+&wan_xpcs {
+	status = "okay";
+};
+
+&combophy0 {
+	resets = <&rcu0 0x50 0x06>,
+		 <&rcu0 0x50 0x11>,
+		 <&rcu0 0x50 0x0c>,
+		 <&rcu0 0x50 0x0d>;
+	intel,phy-mode = <PHY_TYPE_XPCS>;
+	status = "okay";
+};
+
+&hsiol_xpcs0 {
+	status = "okay";
+};
+
+&gswip_ports {
+	port@2 {
+		reg = <2>;
+		label = "wan";
+		phy-mode = "10gbase-r";
+		managed = "in-band-status";
+		pcs-handle = <&wan_xpcs>;
+		sfp = <&sfp_wan0>;
+	};
+
+	port@3 {
+		reg = <3>;
+		label = "lan1";
+		phy-mode = "usxgmii";
+		managed = "in-band-status";
+		phy-handle = <&rtl8261n>;
+		pcs-handle = <&hsiol_xpcs0>;
+	};
+
+	port@5 {
+		reg = <5>;
+		label = "lan2";
+		phy-mode = "10g-qxgmii";
+		managed = "in-band-status";
+		phy-handle = <&gphy0>;
+	};
+
+	port@6 {
+		reg = <6>;
+		label = "lan3";
+		phy-mode = "10g-qxgmii";
+		managed = "in-band-status";
+		phy-handle = <&gphy1>;
+	};
+
+	port@7 {
+		reg = <7>;
+		label = "lan4";
+		phy-mode = "10g-qxgmii";
+		managed = "in-band-status";
+		phy-handle = <&gphy2>;
+	};
+};
+
+&gswip_mdio {
+	rtl8261n: ethernet-phy@8 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <8>;
+		reset-gpios = <&gpio0 29 GPIO_ACTIVE_LOW>;
+	};
+
+	gphy0: ethernet-phy@10 {
+		compatible = "ethernet-phy-id67c9.dc00";
+		reg = <0x10>;
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_AMBER>;
+				function = LED_FUNCTION_LAN;
+				default-state = "keep";
+				active-low;
+			};
+
+			led@2 {
+				reg = <2>;
+				color = <LED_COLOR_ID_GREEN>;
+				function = LED_FUNCTION_LAN;
+				default-state = "keep";
+				active-low;
+			};
+		};
+	};
+
+	gphy1: ethernet-phy@11 {
+		compatible = "ethernet-phy-id67c9.dc00";
+		reg = <0x11>;
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_AMBER>;
+				function = LED_FUNCTION_LAN;
+				default-state = "keep";
+				active-low;
+			};
+
+			led@2 {
+				reg = <2>;
+				color = <LED_COLOR_ID_GREEN>;
+				function = LED_FUNCTION_LAN;
+				default-state = "keep";
+				active-low;
+			};
+		};
+	};
+
+	gphy2: ethernet-phy@12 {
+		compatible = "ethernet-phy-id67c9.dc00";
+		reg = <0x12>;
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_AMBER>;
+				function = LED_FUNCTION_LAN;
+				default-state = "keep";
+				active-low;
+			};
+
+			led@2 {
+				reg = <2>;
+				color = <LED_COLOR_ID_GREEN>;
+				function = LED_FUNCTION_LAN;
+				default-state = "keep";
+				active-low;
+			};
+		};
+	};
+};

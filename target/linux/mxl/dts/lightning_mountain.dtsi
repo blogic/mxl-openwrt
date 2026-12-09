@@ -290,8 +290,8 @@
 			reg = <0xe1f00000 0x100>;
 			interrupt-parent = <&ioapic1>;
 			interrupts = <74 1>;
-			clocks = <&cgu0 LGM_CLK_NOC4>;
-			clock-names = "ref";
+			clocks = <&cgu0 LGM_CLK_NOC4>, <&cgu0 LGM_GCLK_I2C2>;
+			clock-names = "ref", "pclk";
 			clock-frequency = <100000>;
 			i2c-sda-hold-time-ns = <500>;
 			resets = <&rcu0 0x30 0x0a>;
@@ -467,7 +467,7 @@
 				 <&rcu0 0x50 0x18>;
 			reset-names = "phy", "core", "iphy0", "iphy1";
 			intel,syscfg = <&chiptop 0>;
-			intel,hsio = <&hsio0 0>;
+			intel,hsio = <&hsio1 0>;
 			intel,phy-mode = <PHY_TYPE_PCIE>;
 			#phy-cells = <1>;
 			status = "disabled";
@@ -484,7 +484,7 @@
 				 <&rcu0 0x50 0x1a>;
 			reset-names = "phy", "core", "iphy0", "iphy1";
 			intel,syscfg = <&chiptop 1>;
-			intel,hsio = <&hsio0 1>;
+			intel,hsio = <&hsio1 1>;
 			intel,phy-mode = <PHY_TYPE_PCIE>;
 			#phy-cells = <1>;
 			status = "disabled";
@@ -501,7 +501,7 @@
 				 <&rcu0 0x60 0x18>;
 			reset-names = "phy", "core", "iphy0", "iphy1";
 			intel,syscfg = <&chiptop 2>;
-			intel,hsio = <&hsio1 0>;
+			intel,hsio = <&hsio0 0>;
 			intel,phy-mode = <PHY_TYPE_PCIE>;
 			#phy-cells = <1>;
 			status = "disabled";
@@ -518,7 +518,7 @@
 				 <&rcu0 0x60 0x1a>;
 			reset-names = "phy", "core", "iphy0", "iphy1";
 			intel,syscfg = <&chiptop 3>;
-			intel,hsio = <&hsio1 1>;
+			intel,hsio = <&hsio0 1>;
 			intel,phy-mode = <PHY_TYPE_PCIE>;
 			#phy-cells = <1>;
 			status = "disabled";
