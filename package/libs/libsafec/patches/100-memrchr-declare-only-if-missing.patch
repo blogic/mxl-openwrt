@@ -1,0 +1,32 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] memrchr_s: declare memrchr() only if string.h does not
+
+With HAVE_MEMRCHR and without _ISOC11_SOURCE the file declares memrchr()
+itself. The string.h of musl declares the function with _GNU_SOURCE,
+which configure sets, so the build stops with -Werror=redundant-decls.
+Let configure test for the declaration and declare the function in the
+file only if string.h does not.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/configure.ac
++++ b/configure.ac
+@@ -923,6 +923,7 @@ AC_CHECK_FUNCS([ memset strcmp strcasecm
+         strnstr strnlen strrchr memrchr strstr bcmp secure_getenv timingsafe_memcmp \
+         timingsafe_bcmp explicit_bzero explicit_memset \
+         asctime_r ctime_r gmtime_r localtime_r memccpy stpcpy stpncpy])
++AC_CHECK_DECLS([memrchr], [], [], [[#include <string.h>]])
+ 
+ if test "x$enable_wchar" = "xtrue" ; then        
+    AC_CHECK_FUNCS([ wmemchr wmemcmp wcscmp wcsstr \
+--- a/src/extmem/memrchr_s.c
++++ b/src/extmem/memrchr_s.c
+@@ -36,7 +36,7 @@
+ #endif
+ 
+ #ifdef HAVE_MEMRCHR
+-#ifndef _ISOC11_SOURCE
++#if !HAVE_DECL_MEMRCHR
+ extern void *memrchr(const void *, int, size_t);
+ #endif
+ #endif
