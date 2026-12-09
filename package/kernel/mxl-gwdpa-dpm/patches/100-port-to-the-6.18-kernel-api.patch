@@ -1,0 +1,1615 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] gwdpa-dpm: port to the 6.18 kernel API and fix the compiler warnings
+
+Port the datapath manager from the vendor kernel 5.15 to 6.18:
+
+- strlcpy() is gone. The wrapper dp_strlcpy() goes away and the callers
+  use dp_strscpy() or strscpy().
+- The time stamp query of ethtool takes struct kernel_ethtool_ts_info.
+- ndo_setup_tc takes an enum tc_setup_type.
+- A driver sets its GSO limit with netif_set_tso_max_size();
+  netif_set_gso_max_size() is private to the network core.
+- dev->dev_addr is const, so the MAC address arguments of the bridge
+  and switch functions are const too.
+
+The 6.18 kernel builds with -Wmissing-prototypes and -Wenum-conversion,
+and the target has CONFIG_WERROR=y. Functions that only their own file
+uses become static, the files include the headers that declare their
+global functions, and the functions without a declaration get one.
+Assignments between the datapath enums and the GSWIP enums get an
+explicit cast, and the remarking table of the PCP and DSCP modes uses
+the GSW_REMARKING_* names of its own enum.
+
+The API port and the warning fixes touch the same functions, so they
+are one patch.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/datapath.h
++++ b/datapath.h
+@@ -1450,6 +1450,8 @@ int proc_qos_init(void *param);
+ int proc_qos_dump(struct seq_file *s, int pos);
+ int proc_sched_hal_dump(struct seq_file *s, int pos);
+ int proc_sched_child_hal_dump(struct seq_file *s, int pos);
++int proc_node_hal_dump(struct seq_file *s, int pos);
++void dp_dump_debugfs_qos_all(void);
+ ssize_t proc_qos_write(struct file *file, const char *buf,
+ 		       size_t count, loff_t *ppos);
+ void dump_parser_flag(char *buf);
+@@ -1807,5 +1809,7 @@ static inline bool dp_seq_has_overflowed
+ 		pr_cont("%s", str);	\
+ } while (0)
+ 
++#include "datapath_api_fn.h"
++
+ #endif /*DATAPATH_H */
+ 
+--- a/datapath_api.c
++++ b/datapath_api.c
+@@ -341,7 +341,7 @@ struct pmac_port_info *get_port_info_via
+ 	return NULL;
+ }
+ 
+-int8_t parser_size(int8_t v)
++static int8_t parser_size(int8_t v)
+ {
+ 	int ret;
+ 
+@@ -401,7 +401,7 @@ int dp_get_gsw_parser(u8 *cpu, u8 *mpe1,
+ }
+ EXPORT_SYMBOL(dp_get_gsw_parser);
+ 
+-char *parser_str(int index)
++static char *parser_str(int index)
+ {
+ 	if (index == 0)
+ 		return "cpu";
+@@ -460,7 +460,7 @@ void print_parser_status(struct seq_file
+ 	dp_sprintf(s, "REG.MPE3 value=%u size=%u\n", pinfo[3].v, pinfo[3].size);
+ }
+ 
+-void dp_dump_port_data(struct dp_port_data *d)
++static void dp_dump_port_data(struct dp_port_data *d)
+ {
+ 	if (!d)
+ 		return;
+@@ -477,7 +477,7 @@ void dp_dump_port_data(struct dp_port_da
+ 	pr_cont("      n_wib_credit_pkt : %d\n", d->n_wib_credit_pkt);
+ }
+ 
+-void dp_dump_pmac_cfg(dp_pmac_cfg_t *pmac_cfg)
++static void dp_dump_pmac_cfg(dp_pmac_cfg_t *pmac_cfg)
+ {
+ 	int i;
+ 
+@@ -832,7 +832,7 @@ int dp_cbm_deq_port_enable(struct module
+ 	return DP_SUCCESS;
+ }
+ 
+-int32_t dp_register_subif_private(int inst, struct module *owner,
++static int32_t dp_register_subif_private(int inst, struct module *owner,
+ 		struct net_device *dev,
+ 		char *subif_name, dp_subif_t *subif_id,
+ 		struct dp_subif_data *data, u32 flags)
+@@ -993,7 +993,7 @@ int32_t dp_register_subif_private(int in
+ 	sif->deq_port_idx = data->deq_port_idx;
+ 	if (port_info->gpid_spl > 0)
+ 		sif->f_spl_gpid = 1;
+-	dp_strlcpy(sif->device_name, subif_name, sizeof(sif->device_name));
++	dp_strscpy(sif->device_name, subif_name, sizeof(sif->device_name));
+ 	sif->subif_flag = flags;
+ 	sif->spl_conn_type = DP_SPL_INVAL;
+ 	sif->data_flag_ops = data->flag_ops;
+@@ -1069,7 +1069,7 @@ int32_t dp_register_subif_private(int in
+ 	return DP_SUCCESS;
+ }
+ 
+-int32_t dp_deregister_subif_private(
++static int32_t dp_deregister_subif_private(
+ 	int inst, struct module *owner, struct net_device *dev,
+ 	char *subif_name, dp_subif_t *subif_id,
+ 	struct dp_subif_data *data, u32 flags)
+@@ -1284,7 +1284,7 @@ bool dp_has_spare_bp(void)
+ 	return false;
+ }
+ 
+-bool dp_update_subif_info_check_ok(struct net_device *old_dev,
++static bool dp_update_subif_info_check_ok(struct net_device *old_dev,
+ 				struct net_device *old_ctp_dev,
+ 				struct dp_subif_upd_info *info)
+ {
+@@ -1640,7 +1640,7 @@ ctp_dev_workaround:
+ 		sif->netif = info->new_dev;
+ 		sif->bp = bp;
+ 		sif->fid = fid;
+-		dp_strlcpy(sif->device_name, info->new_dev->name,
++		dp_strscpy(sif->device_name, info->new_dev->name,
+ 			   sizeof(sif->device_name));
+ 	}
+ 	sif->ctp_dev = info->new_ctp_dev;
+@@ -1845,7 +1845,7 @@ static int remove_umt(int inst, const st
+ }
+ 
+ #if IS_ENABLED(CONFIG_DPM_DATAPATH_HAL_GSWIP32)
+-int dp_handle_enq (struct cqm_igp_info *enq, u32 port_id, u16 dc_idx, int umt_id)
++static int dp_handle_enq (struct cqm_igp_info *enq, u32 port_id, u16 dc_idx, int umt_id)
+ {
+ 	if (!enq) {
+ 		pr_err("DPM: %s %d it should not be NULL\n", __func__, __LINE__);
+@@ -2003,7 +2003,7 @@ static int32_t dp_deregister_dev(int ins
+ 	return DP_SUCCESS;
+ }
+ 
+-void dp_dump_dp_cb(dp_cb_t *dp_cb)
++static void dp_dump_dp_cb(dp_cb_t *dp_cb)
+ {
+ 	if (!dp_cb)
+ 		return;
+@@ -2021,7 +2021,7 @@ void dp_dump_dp_cb(dp_cb_t *dp_cb)
+ #endif
+ }
+ 
+-void dp_dump_tx_ring(struct dp_dev_data *data)
++static void dp_dump_tx_ring(struct dp_dev_data *data)
+ {
+ 	int i;
+ 
+@@ -2067,7 +2067,7 @@ void dp_dump_tx_ring(struct dp_dev_data
+ 	pr_cont("\n");
+ }
+ 
+-void dp_dump_rx_ring(struct dp_dev_data *data)
++static void dp_dump_rx_ring(struct dp_dev_data *data)
+ {
+ 	int i, j;
+ 
+@@ -2142,7 +2142,7 @@ void dp_dump_rx_ring(struct dp_dev_data
+ 	pr_cont("\n");
+ }
+ 
+-void dp_dump_umt(struct dp_dev_data *data)
++static void dp_dump_umt(struct dp_dev_data *data)
+ {
+ 	int i;
+ 
+@@ -2209,7 +2209,7 @@ void dp_dump_umt(struct dp_dev_data *dat
+ 	}
+ 	pr_cont("\n");
+ }
+-void dp_dump_dp_dev_data(struct dp_dev_data *data)
++static void dp_dump_dp_dev_data(struct dp_dev_data *data)
+ {
+ 	int i;
+ 
+@@ -2387,7 +2387,7 @@ exit:
+ }
+ EXPORT_SYMBOL(dp_register_dev_ext2);
+ 
+-void dp_dump_dp_subif_data(struct dp_subif_data *data)
++static void dp_dump_dp_subif_data(struct dp_subif_data *data)
+ {
+ 	if (!data)
+ 		return;
+@@ -2431,7 +2431,7 @@ void dp_dump_dp_subif_data(struct dp_sub
+ 	DP_DUMP("      toe_disable         : %d\n", data->toe_disable);
+ }
+ 
+-void dp_dump_dp_subif(dp_subif_t *subif_id)
++static void dp_dump_dp_subif(dp_subif_t *subif_id)
+ {
+ 	int i;
+ #if IS_ENABLED(CONFIG_DPM_DATAPATH_HAL_GSWIP32)
+@@ -3332,7 +3332,7 @@ int dp_get_port_subitf_via_dev(struct ne
+ }
+ EXPORT_SYMBOL(dp_get_port_subitf_via_dev);
+ 
+-int dp_get_port_subitf_via_ifname_private(char *ifname, dp_subif_t *subif)
++static int dp_get_port_subitf_via_ifname_private(char *ifname, dp_subif_t *subif)
+ {
+ 	int i, j;
+ 	int inst;
+@@ -3689,10 +3689,10 @@ int dp_set_pmapper(struct net_device *de
+ 	switch (mapper->mode) {
+ 	case DP_PMAP_PCP:
+ 	case DP_PMAP_DSCP:
+-		map->mode = GSW_PMAPPER_MAPPING_PCP;
++		map->mode = (enum DP_PMAP_MODE)GSW_PMAPPER_MAPPING_PCP;
+ 		break;
+ 	case DP_PMAP_DSCP_ONLY:
+-		map->mode = GSW_PMAPPER_MAPPING_DSCP;
++		map->mode = (enum DP_PMAP_MODE)GSW_PMAPPER_MAPPING_DSCP;
+ 		break;
+ 	default:
+ 		pr_err("DPM: Unknown mapper mode: %d\n", map->mode);
+@@ -3987,12 +3987,12 @@ u64 get_dp_dbg_flag(void)
+ 	return dp_dbg_flag;
+ }
+ 
+-u64 get_dp_dbgfs_flag(void)
++static u64 get_dp_dbgfs_flag(void)
+ {
+ 	return dp_dbgfs_flag;
+ }
+ 
+-void set_dp_dbgfs_flag(u64 flags)
++static void set_dp_dbgfs_flag(u64 flags)
+ {
+ 	dp_dbgfs_flag = flags;
+ }
+@@ -4543,7 +4543,7 @@ static int set_dbg_flag(char *str)
+ 	if (!p)
+ 		return -ENOMEM;
+ 
+-	dp_strlcpy(p->str, str, sizeof(p->str));
++	dp_strscpy(p->str, str, sizeof(p->str));
+ 	p->p1 = p->str;
+ 	for (num = 0; num < ARRAY_SIZE(p->param_list); num++) {
+ 		if (!strlen(p->p1))
+@@ -4611,7 +4611,7 @@ struct module_sect_attrs {
+ static unsigned long text, bss, data;
+ #endif
+ 
+-void dp_get_addr(void)
++static void dp_get_addr(void)
+ {
+ #if IS_ENABLED(CONFIG_KALLSYMS) && IS_ENABLED(CONFIG_KGDB)
+ 	int i;
+@@ -4656,7 +4656,7 @@ void dp_gdb_break(void)
+ #endif
+ }
+ 
+-int dp_pre_init(void)
++static int dp_pre_init(void)
+ {
+ 	char *p;
+ 	/*mask to reset some field as SWAS required  all others try to keep */
+--- a/datapath_api_fn.h
++++ b/datapath_api_fn.h
+@@ -164,7 +164,7 @@ int dp_dev_update_xfrm2(struct net_devic
+ /* ptp */
+ struct ifreq;
+ int dp_get_ts_info2(struct net_device *dev,
+-		   struct ethtool_ts_info *ts_info);
++		   struct kernel_ethtool_ts_info *ts_info);
+ int dp_ndo_do_ioctl2(struct net_device *dev, struct ifreq *ifr, int cmd);
+ int dp_get_netif_stats2(struct net_device *dev, dp_subif_t *subif_id,
+ 			struct rtnl_link_stats64 *stats, u32 flags);
+--- a/datapath_br_vlan_v2.c
++++ b/datapath_br_vlan_v2.c
+@@ -616,7 +616,7 @@ static int dp_add_rule(struct br_info *b
+ 	if (subif->flag_pmapper)
+ 		blk_info->bp = subif->bport;
+ 
+-	strlcpy(blk_info->subblk_name, "dp_br_vlan",
++	strscpy(blk_info->subblk_name, "dp_br_vlan",
+ 		sizeof(blk_info->subblk_name));
+ 
+ 	pce->blk_info->region = GSW_PCE_RULE_CTP;
+--- a/datapath_cqm.c
++++ b/datapath_cqm.c
+@@ -14,7 +14,7 @@
+ #include <net/datapath_api.h>
+ #include "datapath.h"
+ 
+-void print_cbm_alloc_data(char *str, struct cbm_dp_alloc_data *data)
++static void print_cbm_alloc_data(char *str, struct cbm_dp_alloc_data *data)
+ {
+ 	DP_DUMP("--------- %s: cbm_dp_alloc_data ------\n", str);
+ 	DP_DUMP("   dp_inst              = %d\n", data->dp_inst);
+@@ -38,7 +38,7 @@ void print_cbm_alloc_data(char *str, str
+ 	DP_DUMP("\n");
+ }
+ 
+-void print_cbm_en_data(char *str, struct cbm_dp_en_data *data)
++static void print_cbm_en_data(char *str, struct cbm_dp_en_data *data)
+ {
+ 	DP_DUMP("------- %s: cbm_dp_en_data -------\n", str);
+ 	DP_DUMP("   dp_inst               = %d\n", data->dp_inst);
+@@ -59,7 +59,7 @@ void print_cbm_en_data(char *str, struct
+ 	DP_DUMP("\n");
+ }
+ 
+-int dump_ring_info(struct cbm_dp_alloc_complete_data *data)
++static int dump_ring_info(struct cbm_dp_alloc_complete_data *data)
+ {
+ 	u8 cid, pid;
+ 	int i, j;
+@@ -144,7 +144,7 @@ int dump_ring_info(struct cbm_dp_alloc_c
+ 	return 0;
+ }
+ 
+-void print_cqm_alloc_comp_data(
++static void print_cqm_alloc_comp_data(
+ 	struct cbm_dp_alloc_complete_data *data,
+ 	char *s)
+ {
+@@ -171,7 +171,7 @@ void print_cqm_alloc_comp_data(
+ 	DP_DUMP("\n");
+ }
+ 
+-void print_cqm_deq_res(cbm_dq_port_res_t *res)
++static void print_cqm_deq_res(cbm_dq_port_res_t *res)
+ {
+ 	int i = 0;
+ 	cbm_dq_info_t	*deq_info;
+--- a/datapath_dev_list.c
++++ b/datapath_dev_list.c
+@@ -20,7 +20,7 @@
+ /* disable optimization in debug mode: push */
+ DP_NO_OPTIMIZE_PUSH
+ 
+-void dp_ndo_uninit(struct net_device *dev)
++static void dp_ndo_uninit(struct net_device *dev)
+ {
+ 	struct dp_dev *dp_dev;
+ 
+@@ -88,7 +88,7 @@ void dp_free_remaining_dev_list(void)
+ 	}
+ }
+ 
+-int dp_set_netdev_ndo_uninit(struct dp_dev *dp_dev, u32 f_reset)
++static int dp_set_netdev_ndo_uninit(struct dp_dev *dp_dev, u32 f_reset)
+ {
+ 	void *ndo_cb = &dp_ndo_uninit;
+ 	int ndo_offset = offsetof(const struct net_device_ops, ndo_uninit);
+@@ -113,7 +113,7 @@ int dp_set_netdev_ndo_uninit(struct dp_d
+ }
+ 
+ /* br_flag: DP_BR_NOCHANGE, DP_BR_JOIN, DP_BR_LEAVE, ... */
+-int dp_br_addif(struct net_device *br_dev, struct net_device *dev)
++static int dp_br_addif(struct net_device *br_dev, struct net_device *dev)
+ {
+ #if IS_ENABLED(CONFIG_DPM_DATAPATH_SWITCHDEV)
+ 	struct br_info *br_info;
+@@ -203,7 +203,7 @@ exit:
+ 	return 0;
+ }
+ 
+-int dp_br_delif(struct net_device *br_dev,
++static int dp_br_delif(struct net_device *br_dev,
+ 		     struct net_device *dev)
+ {
+ #if IS_ENABLED(CONFIG_DPM_DATAPATH_SWITCHDEV)
+@@ -330,7 +330,7 @@ int auto_deregister_vlan(struct net_devi
+ 	return DP_SUCCESS;
+ }
+ 
+-void dflt_dp_dev(struct dp_dev *dp_dev)
++static void dflt_dp_dev(struct dp_dev *dp_dev)
+ {
+ 	dp_dev->inst = -1;
+ 	dp_dev->ep = -1;
+@@ -506,7 +506,7 @@ int _dp_free_fid(struct dp_dev *dp_dev,
+ 	return DP_SUCCESS;
+ }
+ 
+-struct dp_dev_subif *dev_sif_lookup(struct list_head *head, int subif)
++static struct dp_dev_subif *dev_sif_lookup(struct list_head *head, int subif)
+ {
+ 	struct dp_dev_subif *pos;
+ 
+@@ -734,10 +734,10 @@ int dp_dec_dev(struct net_device *dev, i
+ 			struct net_device *br_dev;
+ 			struct inst_info *dp_info;
+ 			int inst;
+-			u8 *addr;
++			const u8 *addr;
+ 
+ 			inst = dp_dev->inst;
+-			addr = (u8 *)dev->dev_addr;
++			addr = dev->dev_addr;
+ 			dp_info = get_dp_prop_info(inst);
+ 			if (dp_info->dp_mac_reset)
+ 				dp_info->dp_mac_reset(0, dp_dev->fid,
+--- a/datapath_dts.c
++++ b/datapath_dts.c
+@@ -332,7 +332,7 @@ ssize_t proc_dts_raw_write(struct file *
+ 	num = dp_split_buffer(str, param_list, ARRAY_SIZE(param_list));
+ 	if (!param_list[0] || (strlen(param_list[0]) <= 1))
+ 		param_list[0] = "/";
+-	dp_strlcpy(dts_path_or_name, param_list[0], sizeof(dts_path_or_name));
++	dp_strscpy(dts_path_or_name, param_list[0], sizeof(dts_path_or_name));
+ 
+ 	pr_info("dts_path_or_name is changed to %s\n", dts_path_or_name);
+ 	return count;
+--- a/datapath_gdb_wa.c
++++ b/datapath_gdb_wa.c
+@@ -53,12 +53,6 @@ char *dp_strncpy(char *dest, const char
+ }
+ EXPORT_SYMBOL(dp_strncpy);
+ 
+-size_t dp_strlcpy(char *dst, const char *src, size_t size)
+-{
+-	return strlcpy(dst, src, size);
+-}
+-EXPORT_SYMBOL(dp_strlcpy);
+-
+ ssize_t dp_strscpy(char *dest, const char *src, size_t count)
+ {
+ 	return strscpy(dest, src, count);
+--- a/datapath_gdb_wrapper.h
++++ b/datapath_gdb_wrapper.h
+@@ -23,8 +23,6 @@ void *dp_memcpy(void *dst, const void *s
+ char *dp_strncpy(char *dest, const char *src, size_t count);
+ /* wrapper API for strscpy */
+ ssize_t dp_strscpy(char *dest, const char *src, size_t count);
+-/* wrapper API for strlcpy */
+-size_t dp_strlcpy(char *dst, const char *src, size_t size);
+ /* wrapper API for copy_from_user */
+ unsigned long dp_copy_from_user(void * to, const void __user * from,
+ 					unsigned long n);
+@@ -45,7 +43,6 @@ void dp_bitmap_clear(unsigned long *map,
+ #define dp_memset memset
+ #define dp_memcpy memcpy
+ #define dp_strncpy strncpy
+-#define dp_strlcpy strlcpy
+ #define dp_copy_from_user copy_from_user
+ #define dp_kmalloc kmalloc
+ #define dp_kzalloc kzalloc
+--- a/datapath_instance.c
++++ b/datapath_instance.c
+@@ -74,7 +74,7 @@ char *dp_get_sym_name_by_addr(void *syma
+ 	if (ret == 0 || symname[0] == '\0' ||
+ 		(symname[0] == '0' && symname[1] == 'x'))
+ 		if (fail_str)
+-			dp_strlcpy(symname, fail_str, strlen(fail_str)+1);
++			dp_strscpy(symname, fail_str, strlen(fail_str)+1);
+ 
+ 	return symname;
+ }
+@@ -273,7 +273,7 @@ int dp_ndo_setup_tc2(struct net_device *
+ #endif /* LINUX_VERSION_CODE */
+ #else
+ int dp_ndo_setup_tc2(struct net_device *dev,
+-		    int tc_setup_type,
++		    enum tc_setup_type type,
+ 		    void *type_data)
+ {
+ 	return -1;
+@@ -443,7 +443,7 @@ static void dp_inst_register_toe(struct
+ 		return;
+ 
+ 	if (!reset)
+-		netif_set_gso_max_size(dp_dev->dev,
++		netif_set_tso_max_size(dp_dev->dev,
+ 				       ops->get_gso_max_size(ops->toe));
+ 
+ 	ops->cfg_netdev_feature(ops->toe, dev, !reset);
+@@ -459,7 +459,7 @@ int dp_dev_update_toe2(struct net_device
+ 	if (!ops)
+ 		return -1;
+ 
+-	netif_set_gso_max_size(dev, ops->get_gso_max_size(ops->toe));
++	netif_set_tso_max_size(dev, ops->get_gso_max_size(ops->toe));
+ 	ops->cfg_netdev_feature(ops->toe, dev, true);
+ #endif
+ 	return 0;
+@@ -509,7 +509,7 @@ int dp_dev_update_tc2(struct net_device
+ }
+ EXPORT_SYMBOL(dp_dev_update_tc2);
+ 
+-int get_ndo_offset_idx(struct ndo_offset *offset_arr, int offset)
++static int get_ndo_offset_idx(struct ndo_offset *offset_arr, int offset)
+ {
+ 	int i;
+ 
+@@ -522,7 +522,7 @@ int get_ndo_offset_idx(struct ndo_offset
+ 	return -1;
+ }
+ 
+-int get_free_ndo_offset_idx(struct ndo_offset *offset_arr)
++static int get_free_ndo_offset_idx(struct ndo_offset *offset_arr)
+ {
+ 	int i;
+ 
+@@ -717,12 +717,12 @@ EXIT:
+ }
+ EXPORT_SYMBOL(dp_set_net_dev_ops_priv);
+ 
+-u32 dp_mod_hash(struct module *owner, u16 ep)
++static u32 dp_mod_hash(struct module *owner, u16 ep)
+ {
+ 	return hash_ptr(owner, DP_MOD_HASH_BIT_LENGTH);
+ }
+ 
+-struct dp_mod *dp_mod_lookup(struct hlist_head *head, struct module *owner,
++static struct dp_mod *dp_mod_lookup(struct hlist_head *head, struct module *owner,
+ 			     u16 ep, u32 flag)
+ {
+ 	struct dp_mod *item;
+@@ -1234,7 +1234,7 @@ void dp_inst_free(void)
+  *   0 -- set new ops
+  *   1 -- reset to old/original ops
+  */
+-int change_dev_ops_all(struct dp_dev *dp_dev, struct net_device *dev,
++static int change_dev_ops_all(struct dp_dev *dp_dev, struct net_device *dev,
+ 				int flag, int f_reset_ops)
+ {
+ 	struct dp_subif_info *subif_info;
+@@ -1288,7 +1288,7 @@ struct br_dev_proc_data {
+ 	struct br_info *entry;
+ };
+ 
+-void dump_bp_member(int inst, int bp, struct seq_file *s)
++static void dump_bp_member(int inst, int bp, struct seq_file *s)
+ {
+ 	int i;
+ 	GSW_BRIDGE_portConfig_t *bpcfg;
+--- a/datapath_instance.h
++++ b/datapath_instance.h
+@@ -27,6 +27,7 @@ extern struct dp_hw_cap hw_cap_list[DP_M
+ extern struct hlist_head dp_dev_list[DP_DEV_HASH_SIZE];
+ u32 dp_dev_hash(void *dev);
+ struct dp_dev *dp_dev_lookup(struct net_device *dev);
++struct hlist_head *get_dp_dev_list(void);
+ 
+ struct dp_mod {
+ 	struct hlist_node hlist;
+--- a/datapath_ioctl.c
++++ b/datapath_ioctl.c
+@@ -14,7 +14,7 @@
+ DP_NO_OPTIMIZE_PUSH
+ 
+ int dp_get_ts_info2(struct net_device *dev,
+-		    struct ethtool_ts_info *ts_info)
++		    struct kernel_ethtool_ts_info *ts_info)
+ {
+ 	struct mac_ops *ops;
+ 	dp_subif_t *subif;
+@@ -64,7 +64,7 @@ int dp_get_ts_info2(struct net_device *d
+ EXPORT_SYMBOL(dp_get_ts_info2);
+ 
+ /* check whether ndo is set already or not */
+-int is_dp_ndo_cb_set(void **dev_ops, void *dp_new_ops, int ndo_offset,
++static int is_dp_ndo_cb_set(void **dev_ops, void *dp_new_ops, int ndo_offset,
+ 			     void **dp_saved_ops, int *ops_cnt)
+ {
+ 	unsigned long addr1, addr2;
+@@ -94,7 +94,7 @@ int is_dp_ndo_cb_set(void **dev_ops, voi
+ }
+ 
+ /* offset: unit in bytes */
+-int dp_ndo_ops_set(void *ops_base, const int offset, const void *new_ops)
++static int dp_ndo_ops_set(void *ops_base, const int offset, const void *new_ops)
+ {
+ 	unsigned long addr;
+ 
+@@ -129,7 +129,7 @@ void *dp_ndo_ops_get(void *ops_base, con
+ }
+ 
+ /* offset: unit in bytes */
+-int dp_ndo_ops_reset(void *ops_base, const int offset, void *saved_ops_base)
++static int dp_ndo_ops_reset(void *ops_base, const int offset, void *saved_ops_base)
+ {
+ 	unsigned long orig_addr;
+ 	unsigned long new_addr = 0;
+--- a/datapath_misc.c
++++ b/datapath_misc.c
+@@ -733,7 +733,7 @@ int dp_meter_del2(struct net_device *dev
+ }
+ EXPORT_SYMBOL(dp_meter_del2);
+ 
+-void dp_subif_reclaim(struct rcu_head *rp)
++static void dp_subif_reclaim(struct rcu_head *rp)
+ {
+ 	struct dp_subif_cache *dp_subif =
+ 		container_of(rp, struct dp_subif_cache, rcu);
+@@ -822,7 +822,7 @@ int32_t dp_update_subif(struct net_devic
+ 		dp_subif->data = (u8 *)data;
+ 		dp_subif->dev = netif;
+ 		if (subif_name)
+-			dp_strlcpy(dp_subif->name, subif_name,
++			dp_strscpy(dp_subif->name, subif_name,
+ 				   sizeof(dp_subif->name));
+ 		dp_subif->subif_fn = subifid_fn_t;
+ 		hlist_add_head_rcu(&dp_subif->hlist, &dp_subif_list[idx]);
+@@ -837,7 +837,7 @@ int32_t dp_update_subif(struct net_devic
+ 		dp_subif_new->data = (u8 *)data;
+ 		dp_subif_new->dev = netif;
+ 		if (subif_name)
+-			dp_strlcpy(dp_subif_new->name, subif_name,
++			dp_strscpy(dp_subif_new->name, subif_name,
+ 				   sizeof(dp_subif->name));
+ 		dp_subif_new->subif_fn = subifid_fn_t;
+ 		hlist_replace_rcu(&dp_subif->hlist,
+@@ -1491,7 +1491,7 @@ int dp_ctp_dev_list_del(struct list_head
+ 	return DP_SUCCESS;
+ }
+ 
+-struct cbm_tx_push *get_dq_tx_push_info(struct cbm_cpu_port_data *p,
++static struct cbm_tx_push *get_dq_tx_push_info(struct cbm_cpu_port_data *p,
+ 						int inst, int i, int j)
+ {
+ 	struct inst_info *info = NULL;
+@@ -1622,10 +1622,10 @@ int alloc_flag_str(int flag, char *buf,
+ 
+ 	buf[0] = '\0';
+ 	if (flag == -1) {
+-		dp_strlcpy(buf, "-1", buf_len);
++		dp_strscpy(buf, "-1", buf_len);
+ 		return 0;
+ 	} else if (flag == 0) {
+-		dp_strlcpy(buf, "0", buf_len);
++		dp_strscpy(buf, "0", buf_len);
+ 		return 0;
+ 	}
+ 	/* need support multiple flags */
+@@ -1636,7 +1636,7 @@ int alloc_flag_str(int flag, char *buf,
+ 		if (len + strlen(dp_port_type_str[i]) + 2 >= buf_len)
+ 			break; /* buffer not enough */
+ 
+-		dp_strlcpy(buf + len, dp_port_type_str[i],
++		dp_strscpy(buf + len, dp_port_type_str[i],
+ 		           buf_len - len);
+ 		len += strlen(dp_port_type_str[i]);
+ 
+--- a/datapath_netdev.c
++++ b/datapath_netdev.c
+@@ -15,10 +15,11 @@
+ #include <linux/ethtool.h>
+ 
+ #include <net/datapath_api.h>
++#include "datapath.h"
+ 
+ static void dp_get_drvinfo(struct net_device *dev, struct ethtool_drvinfo *info)
+ {
+-	strlcpy(info->driver, "dp_dummy_dev", sizeof(info->driver));
++	strscpy(info->driver, "dp_dummy_dev", sizeof(info->driver));
+ }
+ 
+ /* must provide dummy open, otherwise netif_running(...) always return false */
+--- a/datapath_netdev_event.c
++++ b/datapath_netdev_event.c
+@@ -106,7 +106,7 @@ char *get_netdev_evt_name(int event)
+ }
+ 
+ static void _dp_set_cpu_mac(
+-	bool reset, u8 *addr, const char *name, int inst, int bp, int fid,
++	bool reset, const u8 *addr, const char *name, int inst, int bp, int fid,
+ 	struct inst_info *prop_info)
+ {
+ 	if (reset)
+@@ -162,7 +162,7 @@ int dp_set_cpu_mac(struct net_device *de
+ 	return 0;
+ }
+ 
+-int dp_event_normal(struct notifier_block *this, unsigned long event,
++static int dp_event_normal(struct notifier_block *this, unsigned long event,
+ 			   void *ptr)
+ {
+ 	struct net_device *dev;
+@@ -252,7 +252,7 @@ int dp_event_normal(struct notifier_bloc
+ /* DPM initization not done yet.
+  * But here notifier is enabled to monitor netdevice notifier
+  */
+-int dp_event_simple(struct notifier_block *this, unsigned long event,
++static int dp_event_simple(struct notifier_block *this, unsigned long event,
+ 			    void *ptr)
+ {
+ 	struct net_device *dev;
+--- a/datapath_pce.c
++++ b/datapath_pce.c
+@@ -576,7 +576,7 @@ static struct dp_subblk_entry *subblk_ad
+ 		snprintf(subblk_entry->subblk_name, sizeof(subblk_entry->subblk_name),
+ 			"subblk-%d", subblk_entry->subblk_id);
+ 	} else {
+-		dp_strlcpy(subblk_entry->subblk_name, blk_info->subblk_name,
++		dp_strscpy(subblk_entry->subblk_name, blk_info->subblk_name,
+ 			   sizeof(subblk_entry->subblk_name));
+ 	}
+ 
+@@ -847,7 +847,7 @@ static int pce_rules_list_apply(struct d
+ int pce_rule_prio_cmp(void *priv, struct list_head *lh_a,
+ 		      struct list_head *lh_b)
+ #else
+-int pce_rule_prio_cmp(void *priv, const struct list_head *lh_a,
++static int pce_rule_prio_cmp(void *priv, const struct list_head *lh_a,
+ 		      const struct list_head *lh_b)
+ #endif
+ {
+@@ -1897,7 +1897,7 @@ ssize_t proc_pce_write(struct file *file
+ 			i += 2;
+ 		} else if (!dp_strncmpi(p->param_list[i], "subblk_name",
+ 					strlen("subblk_name"))) {
+-			dp_strlcpy(p->subblk_name, p->param_list[i + 1],
++			dp_strscpy(p->subblk_name, p->param_list[i + 1],
+ 				   sizeof(p->subblk_name));
+ 			i += 2;
+ 		} else if (!dp_strncmpi(p->param_list[i], "subblk_firstidx",
+@@ -1924,7 +1924,7 @@ ssize_t proc_pce_write(struct file *file
+ 	blk_info->portid = portid;
+ 	blk_info->subif = subifid;
+ 
+-	dp_strlcpy(blk_info->subblk_name, p->subblk_name,
++	dp_strscpy(blk_info->subblk_name, p->subblk_name,
+ 		   sizeof(blk_info->subblk_name));
+ 
+ 	pce->logicalportid = portid;
+--- a/datapath_proc.c
++++ b/datapath_proc.c
+@@ -307,7 +307,7 @@ static int proc_mib_stats_dump(struct se
+ 	return -1;
+ }
+ 
+-ssize_t proc_mib_stats_write(struct file *file, const char *buf, size_t count,
++static ssize_t proc_mib_stats_write(struct file *file, const char *buf, size_t count,
+ 			     loff_t *ppos)
+ {
+ 	int cpu;
+@@ -597,7 +597,7 @@ static void dump_subif_spl_cfg_info(stru
+ }
+ #endif
+ 
+-void dump_subif_info(struct seq_file *s, struct pmac_port_info *port, int n)
++static void dump_subif_info(struct seq_file *s, struct pmac_port_info *port, int n)
+ {
+ 	struct dp_subif_info *sif = get_dp_port_subif(port, n);
+ 	struct dev_mib *mib = get_dp_port_subif_mib(sif);
+@@ -784,7 +784,7 @@ int proc_subif_dump_one(struct seq_file
+ 	return 0;
+ }
+ 
+-int proc_subif_dump(struct seq_file *s, int pos)
++static int proc_subif_dump(struct seq_file *s, int pos)
+ {
+ 	struct pmac_port_info *port;
+ 	int i, start_vap = 0, end_vap;
+@@ -1327,7 +1327,7 @@ free_1:
+ 	return ret;
+ }
+ 
+-ssize_t proc_ctp_list_write(struct file *file, const char *buf, size_t count,
++static ssize_t proc_ctp_list_write(struct file *file, const char *buf, size_t count,
+ 			    loff_t *ppos)
+ {
+ 	char *param_list[5] = {NULL}, *str, *p;
+@@ -1675,7 +1675,7 @@ int proc_dpid_dump(struct seq_file *s, i
+ 	return pos;
+ }
+ 
+-int proc_registration_qid_dump(struct seq_file *s, int pos)
++static int proc_registration_qid_dump(struct seq_file *s, int pos)
+ {
+ 	int tmp_inst = 0;
+ 	struct q_info *q = get_dp_q_info(tmp_inst, pos);
+@@ -1761,7 +1761,7 @@ next:
+ #endif
+ }
+ 
+-void dp_dump_one_deq_port(struct seq_file *s, int deq_port,
++static void dp_dump_one_deq_port(struct seq_file *s, int deq_port,
+ 		struct cqm_port_info *deq)
+ {
+ 	int i, tmp_inst = 0;
+@@ -1842,7 +1842,7 @@ next:
+ 	return pos;
+ }
+ 
+-ssize_t proc_deq_read(struct file *file, const char *buf, size_t count,
++static ssize_t proc_deq_read(struct file *file, const char *buf, size_t count,
+ 			loff_t *ppos)
+ {
+ 	struct cqm_port_info *deqi = NULL;
+@@ -1903,12 +1903,12 @@ ssize_t proc_deq_read(struct file *file,
+ }
+ 
+ 
+-void proc_gdb_read(struct seq_file *s)
++static void proc_gdb_read(struct seq_file *s)
+ {
+ 	dp_dump_addr(s);
+ }
+ 
+-ssize_t proc_gdb_write(struct file *file, const char *buf, size_t count,
++static ssize_t proc_gdb_write(struct file *file, const char *buf, size_t count,
+ 			loff_t *ppos)
+ {
+ 	char *param_list[10] = {NULL}, *str, *p;
+@@ -1947,7 +1947,7 @@ ssize_t proc_gdb_write(struct file *file
+ 	return count;
+ }
+ 
+-void proc_dp_tx_rx_hooks_dump(struct seq_file *seq)
++static void proc_dp_tx_rx_hooks_dump(struct seq_file *seq)
+ {
+ 	proc_dp_active_tx_hook_dump(seq);
+ 	proc_dp_active_rx_hook_dump(seq);
+--- a/datapath_proc_api.c
++++ b/datapath_proc_api.c
+@@ -74,7 +74,7 @@ static const struct seq_operations dp_se
+ 	.show = dp_seq_show
+ };
+ 
+-void dummy_single_show(struct seq_file *s)
++static void dummy_single_show(struct seq_file *s)
+ {
+ 	dp_sputs(s, "Cat Not implemented yet !\n");
+ }
+--- a/datapath_proc_qos.c
++++ b/datapath_proc_qos.c
+@@ -92,7 +92,7 @@ char *dp_port_flag_str(int cqm_deq_port,
+ char *dp_port_dma_tx_str(int cqm_deq_port, int flag);
+ static void conv_limit_to_str(u32 shaper_limit, char *buf, int size);
+ 
+-struct box_info *find_box_via_nodeid(struct box_info *box,
++static struct box_info *find_box_via_nodeid(struct box_info *box,
+ 				     int box_num, int sch_node_id)
+ {
+ 	int i;
+@@ -107,7 +107,7 @@ struct box_info *find_box_via_nodeid(str
+ 	return NULL;
+ }
+ 
+-struct box_info *find_child_box(
++static struct box_info *find_child_box(
+ 	struct child_node child_list[PROC_DP_MAX_CHILD_PER_SCH_PORT],
+ 	struct box_info *curr_box)
+ {
+@@ -125,7 +125,7 @@ struct box_info *find_child_box(
+ 	return NULL;
+ }
+ 
+-void set_child_per_box(struct q_print_info *q_info)
++static void set_child_per_box(struct q_print_info *q_info)
+ {
+ 	int i, j, idx;
+ 	struct box_info *p_box, *c_box;
+@@ -217,7 +217,7 @@ void set_child_per_box(struct q_print_in
+ #define PORT_OTHER_INFO     20
+ #define PORT_BOX_SUFFIX     22
+ 
+-int set_location_size(struct box_info *box, int y)
++static int set_location_size(struct box_info *box, int y)
+ {
+ 	int i, y2 = 0, size = 0;
+ 
+@@ -246,7 +246,7 @@ int set_location_size(struct box_info *b
+ 	return 0;
+ }
+ 
+-int check_location(struct q_print_info *q_info)
++static int check_location(struct q_print_info *q_info)
+ {
+ 	int i;
+ 
+@@ -277,7 +277,7 @@ int check_location(struct q_print_info *
+ 	return 0;
+ }
+ 
+-void virtual_print_box(struct box_info *box,
++static void virtual_print_box(struct box_info *box,
+ 		       struct box_info *p_box,
+ 		       char *buf, int rows, int cols)
+ {
+@@ -441,7 +441,7 @@ void virtual_print_box(struct box_info *
+ 
+ #define DROP_MODE(x) \
+ 	x.codel ? "Codel" : x.drop == DP_QUEUE_DROP_WRED ? "Wred" : "Tail"
+-void virtual_print_queues(struct q_print_info *q_info,
++static void virtual_print_queues(struct q_print_info *q_info,
+ 			  char *buf, int rows, int cols)
+ {
+ 	int i, j;
+@@ -532,7 +532,7 @@ void virtual_print_queues(struct q_print
+ }
+ 
+ #define PRINT_QOS_DETAIL  0
+-void print_all(struct seq_file *s, struct q_print_info *q_info)
++static void print_all(struct seq_file *s, struct q_print_info *q_info)
+ {
+ 	int cols = q_info->port_box.l.x2 + PORT_BOX_SUFFIX;
+ 	int rows = q_info->port_box.l.y2 + 1;
+@@ -572,7 +572,7 @@ void print_all(struct seq_file *s, struc
+ }
+ 
+ /* print_box_lvl must bigger 1 than sch_lvl */
+-struct q_print_info *collect_info(struct seq_file *s,
++static struct q_print_info *collect_info(struct seq_file *s,
+ 				  struct dp_dequeue_res *res,
+ 				  int print_box_lvl)
+ {
+@@ -685,7 +685,7 @@ static char *port_flag_str(int inst, int
+ 	return "";
+ }
+ 
+-bool is_in_deq_port_range(struct pmac_port_info *pi, int cqm_deq_port)
++static bool is_in_deq_port_range(struct pmac_port_info *pi, int cqm_deq_port)
+ {
+ 	int i;
+ 
+@@ -839,16 +839,16 @@ static char *get_node_pri(int node_id, i
+ 	node_prio.id.q_id = node_id;
+ 	node_prio.type = (enum dp_node_type)type;
+ 	if (dp_qos_link_prio_get(&node_prio, 0)) {
+-		dp_strlcpy(stat, "?", sizeof(stat));
++		dp_strscpy(stat, "?", sizeof(stat));
+ 	} else {
+ 		if (node_prio.arbi == ARBITRATION_WRR)
+-			dp_strlcpy(stat, "WRR", sizeof(stat));
++			dp_strscpy(stat, "WRR", sizeof(stat));
+ 		else if (node_prio.arbi == ARBITRATION_SP)
+-			dp_strlcpy(stat, "SP", sizeof(stat));
++			dp_strscpy(stat, "SP", sizeof(stat));
+ 		else if (node_prio.arbi == ARBITRATION_WSP)
+-			dp_strlcpy(stat, "WSP", sizeof(stat));
++			dp_strscpy(stat, "WSP", sizeof(stat));
+ 		else if (node_prio.arbi == ARBITRATION_WFQ)
+-			dp_strlcpy(stat, "WFQ", sizeof(stat));
++			dp_strscpy(stat, "WFQ", sizeof(stat));
+ 		else
+ 			snprintf(stat, sizeof(stat), "?%d:", node_prio.arbi);
+ 
+@@ -941,7 +941,7 @@ static int deq_port_res_get(int inst, in
+ 	return 0;
+ }
+ 
+-int get_res(struct dp_dequeue_res *t, int inst, int dp_port, int tconf_idx)
++static int get_res(struct dp_dequeue_res *t, int inst, int dp_port, int tconf_idx)
+ {
+ 	dp_memset(t, 0, sizeof(*t));
+ 	t->inst = inst;
+@@ -959,7 +959,7 @@ int get_res(struct dp_dequeue_res *t, in
+ 	return 0;
+ }
+ 
+-int dump_q_info_dbg(struct seq_file *s, struct dp_dequeue_res *res)
++static int dump_q_info_dbg(struct seq_file *s, struct dp_dequeue_res *res)
+ {
+ #if PRINT_QOS_DETAIL
+ 	struct dp_queue_res *q_res = res->q_res;
+@@ -1091,7 +1091,7 @@ int proc_qos_init(void *param)
+ 	return 0;
+ }
+ 
+-void qos_create_qos_help(void)
++static void qos_create_qos_help(void)
+ {
+ 	pr_info("QOS Command Help:\n");
+ 	pr_info("\n");
+--- a/datapath_rx.c
++++ b/datapath_rx.c
+@@ -28,7 +28,7 @@ static struct dp_rx_context *dp_rx_ctx;
+ const char *dp_rx_prio_type[] = DP_RX_PRIORITY_LIST;
+ 
+ #ifdef CONFIG_DPM_DATAPATH_DBG
+-void rx_hooks_validate(const struct rx_hook_list *hooks)
++static void rx_hooks_validate(const struct rx_hook_list *hooks)
+ {
+ 	char ksym_name_str[KSYM_SYMBOL_LEN] = {0};
+ 	struct rx_entry *entries;
+@@ -225,7 +225,7 @@ void proc_dp_active_rx_hook_dump(struct
+ 	rcu_read_unlock();
+ }
+ 
+-int32_t dp_subif_rx_fn_dfl_hook_cb(struct net_device *rxif, struct net_device *txif,
++static int32_t dp_subif_rx_fn_dfl_hook_cb(struct net_device *rxif, struct net_device *txif,
+ 		struct sk_buff *skb, int32_t len, struct dp_rx_common *cmn)
+ {
+ 	int ret = DP_RX_HOOK_FN_CONTINUE;
+--- a/datapath_switchdev_common.c
++++ b/datapath_switchdev_common.c
+@@ -346,7 +346,7 @@ static void dp_swdev_insert_bridge_id_en
+ 		 __func__, idx, br_item->dev->name);
+ }
+ 
+-void free_br_item_bp_list(struct br_info *br_item)
++static void free_br_item_bp_list(struct br_info *br_item)
+ {
+ 	struct bridge_member_port *pos, *n;
+ 
+@@ -359,7 +359,7 @@ void free_br_item_bp_list(struct br_info
+ 	}
+ }
+ 
+-void dp_swdev_br_tbl_free(void)
++static void dp_swdev_br_tbl_free(void)
+ {
+ 	struct hlist_node *n;
+ 	struct hlist_head *head;
+@@ -389,7 +389,7 @@ void dp_swdev_br_tbl_free(void)
+ 	kmem_cache_destroy(cache_br_info_list);
+ }
+ 
+-int dp_swdev_br_tbl_init(void)
++static int dp_swdev_br_tbl_init(void)
+ {
+ 	int i;
+ 
+@@ -783,7 +783,7 @@ int dp_del_br(struct net_device *br_dev)
+  * dp_dev - Bport device which is getting configured
+  */
+ 
+-bool is_loop(struct dp_dev *dp_dev, struct dp_dev *dp_dev_member)
++static bool is_loop(struct dp_dev *dp_dev, struct dp_dev *dp_dev_member)
+ {
+ 	struct pmac_port_info *p_info;
+ 
+@@ -800,7 +800,7 @@ bool is_loop(struct dp_dev *dp_dev, stru
+  * Note: domain validity check not require for CPU BP,
+  * hairpin mode configuration
+  */
+-bool is_in_domain(struct dp_dev *dp_dev,
++static bool is_in_domain(struct dp_dev *dp_dev,
+ 			    struct dp_dev *dp_dev_member,
+ 			    int *member_bp)
+ {
+@@ -828,7 +828,7 @@ bool is_in_domain(struct dp_dev *dp_dev,
+ 	return false;
+ }
+ 
+-bool is_hairpin(struct dp_dev *dp_dev, int *member_bp)
++static bool is_hairpin(struct dp_dev *dp_dev, int *member_bp)
+ {
+ 	struct dp_dev_subif *dev_sif;
+ 
+@@ -850,7 +850,7 @@ bool is_hairpin(struct dp_dev *dp_dev, i
+ 	return false;
+ }
+ 
+-bool is_cpu_enable(struct dp_dev *dp_dev, int *member_bp)
++static bool is_cpu_enable(struct dp_dev *dp_dev, int *member_bp)
+ {
+ 
+ 	struct dp_dev_subif *dev_sif;
+@@ -902,7 +902,7 @@ int dp_gswip_vlan_mac_learning_en(GSW_BR
+ 	return 0;
+ }
+ 
+-void dump_bp_cfg(struct net_device *dev, GSW_BRIDGE_portConfig_t *bpcfg)
++static void dump_bp_cfg(struct net_device *dev, GSW_BRIDGE_portConfig_t *bpcfg)
+ {
+ 	#define buf_len 1024
+ 	int i, idx = 0;
+@@ -925,7 +925,7 @@ void dump_bp_cfg(struct net_device *dev,
+ }
+ 
+ #define GSWIP_LEARN_LIMIT_PORT_MAX 254
+-int dp_set_one_bp_member(struct dp_dev *dp_dev, struct list_head *head)
++static int dp_set_one_bp_member(struct dp_dev *dp_dev, struct list_head *head)
+ {
+ 	GSW_BRIDGE_portConfig_t *bpcfg = dp_kzalloc(sizeof(*bpcfg), GFP_ATOMIC);
+ 	struct bridge_member_port *member_pos;
+--- a/datapath_trace.h
++++ b/datapath_trace.h
+@@ -212,7 +212,7 @@ TRACE_EVENT(dp_rx,
+ 		__entry->dp_port = dpid;
+ 		__entry->vap = vap;
+ 		__entry->res = res;
+-		strlcpy(__entry->dev_name,
++		strscpy(__entry->dev_name,
+ 			(sif ? (sif->netif ? sif->netif->name : "") : ""), IFNAMSIZ);
+ 		__entry->dataptr = desc2->field.data_ptr;
+ 		__entry->len = skb->len;
+@@ -291,7 +291,7 @@ TRACE_EVENT(dp_netdev_event,
+ 	),
+ 	TP_fast_assign(
+ 		__entry->event = netdev_event;
+-		strlcpy(__entry->dev_name, dev ? dev->name : "", IFNAMSIZ);
++		strscpy(__entry->dev_name, dev ? dev->name : "", IFNAMSIZ);
+ 		),
+ 
+ 	TP_printk("event=(%ld)%s dev=%s\n", __entry->event,
+@@ -308,7 +308,7 @@ TRACE_EVENT(dp_swdev_event,
+ 		__array(char, dev_name, IFNAMSIZ)
+ 	),
+ 	TP_fast_assign(
+-		strlcpy(__entry->dev_name, dev_data ? dev_data->dev->name :
++		strscpy(__entry->dev_name, dev_data ? dev_data->dev->name :
+ 			(dev ? dev->name : ""), IFNAMSIZ);
+ 		__entry->id = attr ? attr->id : 0;
+ 		__entry->value = value;
+@@ -338,7 +338,7 @@ TRACE_EVENT(dp_swdev,
+ 		__entry->bp = bp;
+ 		__entry->fid = fid;
+ 		__entry->res = res;
+-		strlcpy(__entry->dev_name, dev ? dev->name : "", IFNAMSIZ);
++		strscpy(__entry->dev_name, dev ? dev->name : "", IFNAMSIZ);
+ 		),
+ 
+ 	TP_printk("%s dev=%s bp=%d %s FID=%d\n", __entry->res ? "add:" : "remove:",
+@@ -378,10 +378,10 @@ TRACE_EVENT(dp_register_subif,
+ 		__entry->dp_port = subif_id->port_id;
+ 		__entry->subif = subif_id->subif;
+ 		__entry->request_subif = old_subif;
+-		strlcpy(__entry->dev_name, dev ? dev->name : "", IFNAMSIZ);
+-		strlcpy(__entry->subif_name, subif_name ? subif_name : "",
++		strscpy(__entry->dev_name, dev ? dev->name : "", IFNAMSIZ);
++		strscpy(__entry->subif_name, subif_name ? subif_name : "",
+ 			   IFNAMSIZ);
+-		strlcpy(__entry->ctp_name,
++		strscpy(__entry->ctp_name,
+ 			   data && data->ctp_dev ? data->ctp_dev->name : "",
+ 			   IFNAMSIZ);
+ 		__entry->cqm_deq_idx = data->deq_port_idx;
+@@ -447,14 +447,14 @@ TRACE_EVENT(dp_update_subif_info,
+ 		__entry->inst = info->inst;
+ 		__entry->dp_port = info->dp_port;
+ 		__entry->subif = info->subif;
+-		strlcpy(__entry->dev_name,
++		strscpy(__entry->dev_name,
+ 			   info->new_dev ? info->new_dev->name : "", IFNAMSIZ);
+-		strlcpy(__entry->old_dev_name,
++		strscpy(__entry->old_dev_name,
+ 			   old_dev ? old_dev->name : "", IFNAMSIZ);
+-		strlcpy(__entry->ctp_name,
++		strscpy(__entry->ctp_name,
+ 			   info->new_ctp_dev ? info->new_ctp_dev->name : "",
+ 			   IFNAMSIZ);
+-		strlcpy(__entry->old_ctp_name,
++		strscpy(__entry->old_ctp_name,
+ 			   old_ctp_dev ? old_ctp_dev->name : "", IFNAMSIZ);
+ 		__entry->cqm_deq_idx = info->new_cqm_deq_idx;
+ 		__entry->old_cqm_deq_idx = old_cqm_deq_idx;
+--- a/hal/datapath_ext_vlan.c
++++ b/hal/datapath_ext_vlan.c
+@@ -13,6 +13,7 @@
+ #include <linux/etherdevice.h>
+ #include <net/datapath_api.h>
+ #include "../datapath.h"
++#include "datapath_misc.h"
+ 
+ /* disable optimization in debug mode: push */
+ DP_NO_OPTIMIZE_PUSH
+@@ -379,7 +380,8 @@ static int bp_add_vlan1(struct core_ops
+ 		vcfg->sTreatment.sOuterVlan.eVidMode =
+ 			GSW_EXTENDEDVLAN_TREATMENT_VID_VAL;
+ 		vcfg->sTreatment.sOuterVlan.eVidVal = vlan->outer_vlan.vid;
+-		vcfg->sTreatment.sOuterVlan.eTpid = vlan->outer_vlan.tpid;
++		vcfg->sTreatment.sOuterVlan.eTpid =
++			(GSW_ExtendedVlanTreatmentTpid_t)vlan->outer_vlan.tpid;
+ 		vcfg->sTreatment.sOuterVlan.eDei =
+ 			GSW_EXTENDEDVLAN_TREATMENT_DEI_0;
+ 
+@@ -459,7 +461,8 @@ static int bp_add_vlan2(struct core_ops
+ 		vcfg->sTreatment.sOuterVlan.eVidMode =
+ 			GSW_EXTENDEDVLAN_TREATMENT_VID_VAL;
+ 		vcfg->sTreatment.sOuterVlan.eVidVal = vlan->outer_vlan.vid;
+-		vcfg->sTreatment.sOuterVlan.eTpid = vlan->outer_vlan.tpid;
++		vcfg->sTreatment.sOuterVlan.eTpid =
++			(GSW_ExtendedVlanTreatmentTpid_t)vlan->outer_vlan.tpid;
+ 		vcfg->sTreatment.sOuterVlan.eDei =
+ 			GSW_EXTENDEDVLAN_TREATMENT_DEI_0;
+ 
+@@ -470,7 +473,8 @@ static int bp_add_vlan2(struct core_ops
+ 		vcfg->sTreatment.sInnerVlan.eVidMode =
+ 			GSW_EXTENDEDVLAN_TREATMENT_VID_VAL;
+ 		vcfg->sTreatment.sInnerVlan.eVidVal = vlan->inner_vlan.vid;
+-		vcfg->sTreatment.sInnerVlan.eTpid = vlan->inner_vlan.tpid;
++		vcfg->sTreatment.sInnerVlan.eTpid =
++			(GSW_ExtendedVlanTreatmentTpid_t)vlan->inner_vlan.tpid;
+ 		vcfg->sTreatment.sInnerVlan.eDei =
+ 			GSW_EXTENDEDVLAN_TREATMENT_DEI_0;
+ 
+--- a/hal/datapath_gswip.c
++++ b/hal/datapath_gswip.c
+@@ -654,7 +654,7 @@ int dp_gsw_reset_mib(int dev, u32 flag)
+ 	return DP_SUCCESS;
+ }
+ 
+-bool need_ctp_port_assign(int inst, u8 dp_port)
++static bool need_ctp_port_assign(int inst, u8 dp_port)
+ {
+ 	if (dp_port)
+ 		return true;
+@@ -1002,7 +1002,7 @@ exit:
+ 	return DP_SUCCESS;
+ }
+ 
+-int dp_gsw_add_mac_entry(int bp, int fid, int inst, u8 *addr)
++int dp_gsw_add_mac_entry(int bp, int fid, int inst, const u8 *addr)
+ {
+ 	struct core_ops *gsw_ops = dp_port_prop[inst].ops[0];
+ 	GSW_MAC_tableAdd_t mac_tbl = {0};
+@@ -1020,7 +1020,7 @@ int dp_gsw_add_mac_entry(int bp, int fid
+ 	return DP_SUCCESS;
+ }
+ 
+-int dp_gsw_del_mac_entry(int bp, int fid, int inst, u8 *addr)
++int dp_gsw_del_mac_entry(int bp, int fid, int inst, const u8 *addr)
+ {
+ 	struct core_ops *gsw_ops = dp_port_prop[inst].ops[0];
+ 	GSW_MAC_tableQuery_t *mac_query;
+@@ -1098,7 +1098,7 @@ int dp_gsw_set_pmapper(int inst, int bp,
+ 		return DP_FAILURE;
+ 	gsw_bp = &gsw_ops->gsw_brdgport_ops;
+ 
+-	bp_cfg->ePmapperMappingMode = mapper->mode;
++	bp_cfg->ePmapperMappingMode = (GSW_PmapperMappingMode_t)mapper->mode;
+ 	bp_cfg->nDestLogicalPortId = ep;
+ 	bp_cfg->nBridgePortId = bp;
+ 	bp_cfg->bPmapperEnable = 1;
+@@ -1190,7 +1190,7 @@ int dp_gsw_get_pmapper(int inst, int bp,
+ 	}
+ 
+ 	mapper->pmapper_id = bp_cfg->sPmapper.nPmapperId;
+-	mapper->mode = bp_cfg->ePmapperMappingMode;
++	mapper->mode = (enum DP_PMAP_MODE)bp_cfg->ePmapperMappingMode;
+ 
+ 	dest = bp_cfg->sPmapper.nDestSubIfIdGroup[0];
+ 	if (dest == PMAPPER_DISC_CTP)
+@@ -1299,14 +1299,15 @@ static int dp_set_col_mark(struct net_de
+ 
+ 		if (mtr_cfg->dir == DP_DIR_INGRESS) {
+ 			l->ctp_cfg.eMask = GSW_CTP_PORT_CONFIG_INGRESS_MARKING;
+-			l->ctp_cfg.eIngressMarkingMode = mtr_cfg->mode;
++			l->ctp_cfg.eIngressMarkingMode =
++				(GSW_ColorMarkingMode_t)mtr_cfg->mode;
+ 		} else if (mtr_cfg->dir == DP_DIR_EGRESS) {
+ 			if (mtr_cfg->mode != DP_INTERNAL) {
+ 				l->ctp_cfg.eMask =
+ 				    GSW_CTP_PORT_CONFIG_EGRESS_MARKING_OVERRIDE;
+ 				l->ctp_cfg.bEgressMarkingOverrideEnable = 1;
+ 				l->ctp_cfg.eEgressMarkingModeOverride =
+-								  mtr_cfg->mode;
++					(GSW_ColorMarkingMode_t)mtr_cfg->mode;
+ 			} else {
+ 				kfree(l);
+ 				DP_DEBUG(DP_DBG_FLAG_PAE,
+@@ -1350,7 +1351,8 @@ static int dp_set_col_mark(struct net_de
+ 		} else if (mtr_cfg->dir == DP_DIR_INGRESS) {
+ 			l->bp_cfg.eMask =
+ 				GSW_BRIDGE_PORT_CONFIG_MASK_INGRESS_MARKING;
+-			l->bp_cfg.eIngressMarkingMode = mtr_cfg->mode;
++			l->bp_cfg.eIngressMarkingMode =
++				(GSW_ColorMarkingMode_t)mtr_cfg->mode;
+ 		} else {
+ 			kfree(l);
+ 			pr_err("DPM: %s invalid color mark dir\n", __func__);
+@@ -1921,7 +1923,7 @@ static int set_cqm_gpid_map(int inst, u8
+ 	return DP_SUCCESS;
+ }
+ 
+-int dp_gpid_free(int inst, u8 ep, u32 flags)
++static int dp_gpid_free(int inst, u8 ep, u32 flags)
+ {
+ 	struct pmac_port_info *port = get_dp_port_info(inst, ep);
+ 	int gpid_base, gpid_num, gpid_spl;
+@@ -2060,23 +2062,23 @@ int dp_gsw_set_bp_attr(struct dp_bp_attr
+ 
+ GSW_QoS_colorRemarkingEntry_t color_remark[] = {
+ 	{
+-		GSW_MARKING_PCP_8P0D,
++		GSW_REMARKING_PCP_8P0D,
+ 		{0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15},
+ 	},
+ 	{
+-		GSW_MARKING_PCP_7P1D,
++		GSW_REMARKING_PCP_7P1D,
+ 		{0, 2, 4, 6, 10, 10, 12, 14, 1, 3, 5, 7, 9, 9, 13, 15},
+ 	},
+ 	{
+-		GSW_MARKING_PCP_6P2D,
++		GSW_REMARKING_PCP_6P2D,
+ 		{0, 2, 6, 6, 10, 10, 12, 14, 1, 3, 5, 5, 9, 9, 13, 15},
+ 	},
+ 	{
+-		GSW_MARKING_PCP_5P3D,
++		GSW_REMARKING_PCP_5P3D,
+ 		{2, 2, 6, 6, 10, 10, 12, 14, 1, 1, 5, 5, 9, 9, 13, 15},
+ 	},
+ 	{
+-		GSW_MARKING_DSCP_AF,
++		GSW_REMARKING_DSCP_AF,
+ 		{10, 18, 26, 34, 34, 34, 34, 34, 12, 20, 28, 36, 36, 36, 36, 36},
+ 	},
+ };
+--- a/hal/datapath_mib_proc.c
++++ b/hal/datapath_mib_proc.c
+@@ -804,7 +804,7 @@ int proc_mib_count_init(void *param)
+ 	return DP_SUCCESS;
+ }
+ 
+-void print_gswip_specific_count(struct seq_file *s, struct dp_mib *dp_count,
++static void print_gswip_specific_count(struct seq_file *s, struct dp_mib *dp_count,
+ 				int *pos)
+ {
+ 	struct dp_cap *cap;
+--- a/hal/datapath_misc.c
++++ b/hal/datapath_misc.c
+@@ -947,7 +947,7 @@ static int subif_platform_change_mtu(int
+ #endif
+ }
+ 
+-void dump_rx_dma_desc(struct dma_rx_desc_0 *desc_0,
++static void dump_rx_dma_desc(struct dma_rx_desc_0 *desc_0,
+ 		      struct dma_rx_desc_1 *desc_1,
+ 		      struct dma_rx_desc_2 *desc_2,
+ 		      struct dma_rx_desc_3 *desc_3)
+@@ -960,7 +960,7 @@ void dump_rx_dma_desc(struct dma_rx_desc
+ 	print_dma_desc(desc_0, desc_1, desc_2, desc_3);
+ }
+ 
+-void dump_tx_dma_desc(struct dma_tx_desc_0 *desc_0,
++static void dump_tx_dma_desc(struct dma_tx_desc_0 *desc_0,
+ 		      struct dma_tx_desc_1 *desc_1,
+ 		      struct dma_tx_desc_2 *desc_2,
+ 		      struct dma_tx_desc_3 *desc_3)
+@@ -1183,7 +1183,8 @@ void save_subif_info(int inst, struct cb
+ 		cpu_data->policy_num[cpu_idx][port_per_cpu];
+ 	subif_info->rx_policy_base = subif_info->tx_policy_base;
+ 	subif_info->rx_policy_num = subif_info->tx_policy_num;
+-	subif_info->type = cpu_data->type[cpu_idx][port_per_cpu];
++	subif_info->type =
++		(enum DP_DATA_PORT_TYPE)cpu_data->type[cpu_idx][port_per_cpu];
+ 	subif_info->igp_id =
+ 		cpu_data->dq_tx_push_info[cpu_idx][port_per_cpu].igp_id;
+ 	subif_info->tx_pkt_credit =
+@@ -1345,7 +1346,7 @@ static int dp_cpu_netdev(int inst, int c
+ 
+ 	subif_sync->subif_common.bport = 0;
+ 	subif_sync->subif_common.subif_groupid = vap;
+-	subif_sync->type = sif->type;
++	subif_sync->type = (enum DP_IO_PORT_TYPE)sif->type;
+ 
+ 	if (!subif_sync->subif_num) {
+ 		kfree(subif_sync);
+@@ -1492,7 +1493,7 @@ static int dp_platform_queue_set(int ins
+ 					get_dp_port_subif(cpu_port, vap + 1);
+ 				subif_info_next->flags = PORT_DEV_REGISTERED;
+ 				subif_info_next->qid = p->q_port.qid;
+-				subif_info_next->type =
++				subif_info_next->type = (enum DP_DATA_PORT_TYPE)
+ 					p->cpu_data.type[cpu_id][cpu_port_num];
+ 				subif_info_next->subif++;
+ 				vap = p->q_port.cqe_deq;
+@@ -1578,7 +1579,7 @@ static int dp_platform_queue_set(int ins
+ 	return DP_SUCCESS;
+ }
+ 
+-void dump_hal_priv_info(int inst, struct hal_priv *priv)
++static void dump_hal_priv_info(int inst, struct hal_priv *priv)
+ {
+ 	DP_DUMP("--hal_priv info[%d]--\n", inst);
+ 	DP_DUMP("deq_port_stat =%lx\n", (unsigned long) priv->deq_port_stat);
+@@ -3426,7 +3427,7 @@ EXIT:
+ 	return ret;
+ }
+ 
+-int dp_get_deq_port_flag(int inst, int deq_port)
++static int dp_get_deq_port_flag(int inst, int deq_port)
+ {
+ 	struct cqm_port_info *deq_pinfo;
+ 
+@@ -3493,9 +3494,9 @@ int register_dp_capability(int flag)
+ #endif
+ 	cap->info.cap.hw_tso = 0;
+ 	cap->info.cap.hw_gso = 0;
+-	dp_strlcpy(cap->info.cap.qos_eng_name, "ppv4",
++	dp_strscpy(cap->info.cap.qos_eng_name, "ppv4",
+ 		   sizeof(cap->info.cap.qos_eng_name));
+-	dp_strlcpy(cap->info.cap.pkt_eng_name, "mpe",
++	dp_strscpy(cap->info.cap.pkt_eng_name, "mpe",
+ 		   sizeof(cap->info.cap.pkt_eng_name));
+ 	cap->info.cap.max_num_queues = DP_MAX_QUEUE_NUM;
+ 	cap->info.cap.max_num_scheds = DP_MAX_NODES;
+--- a/hal/datapath_misc.h
++++ b/hal/datapath_misc.h
+@@ -504,8 +504,8 @@ int dp_gsw_set_parser(u8 flag, u8 cpu, u
+ int dp_gsw_get_parser(u8 *cpu, u8 *mpe1, u8 *mpe2, u8 *mpe3);
+ 
+ #if IS_ENABLED(CONFIG_DPM_DATAPATH_SWITCHDEV)
+-int dp_gsw_add_mac_entry(int bport, int fid, int inst, u8 *addr);
+-int dp_gsw_del_mac_entry(int bport, int fid, int inst, u8 *addr);
++int dp_gsw_add_mac_entry(int bport, int fid, int inst, const u8 *addr);
++int dp_gsw_del_mac_entry(int bport, int fid, int inst, const u8 *addr);
+ #endif
+ 
+ int dp_gsw_set_pmapper(int inst, int bport, int ep, struct dp_pmapper *mapper, u32 flag);
+--- a/hal/datapath_ppv4.c
++++ b/hal/datapath_ppv4.c
+@@ -15,7 +15,7 @@
+ /* disable optimization in debug mode: push */
+ DP_NO_OPTIMIZE_PUSH
+ 
+-void dp_print_sched_conf(const struct pp_qos_sched_conf *cfg, char *s,
++static void dp_print_sched_conf(const struct pp_qos_sched_conf *cfg, char *s,
+ 				   int id)
+ {
+ 	if (id >= 0)
+@@ -51,7 +51,7 @@ void dp_print_sched_conf(const struct pp
+ 	DP_DUMP("\n");
+ }
+ 
+-void dp_print_port_conf(const struct pp_qos_port_conf *cfg, char *s,
++static void dp_print_port_conf(const struct pp_qos_port_conf *cfg, char *s,
+ 				 int id)
+ {
+ 	if (id >= 0)
+@@ -90,7 +90,7 @@ void dp_print_port_conf(const struct pp_
+ 	DP_DUMP("\n");
+ }
+ 
+-void dp_print_queue_conf(const struct pp_qos_queue_conf *cfg, char *s,
++static void dp_print_queue_conf(const struct pp_qos_queue_conf *cfg, char *s,
+ 				  int id)
+ {
+ 	if (id >= 0)
+@@ -509,7 +509,7 @@ int dp_pp_alloc_queue(struct ppv4_queue
+ 	return DP_SUCCESS;
+ }
+ 
+-int de_init_ppv4(struct hal_priv *priv)
++static int de_init_ppv4(struct hal_priv *priv)
+ {
+ 	int i, j;
+ 	struct pmac_port_info *p_info;
+--- a/hal/datapath_ppv4_api.c
++++ b/hal/datapath_ppv4_api.c
+@@ -2097,7 +2097,7 @@ static int set_parent_arbi(int inst, int
+ 	return DP_SUCCESS;
+ }
+ 
+-int dp_set_qos_cfg(struct dp_node_link *info, struct pp_qos_queue_conf *q_cfg)
++static int dp_set_qos_cfg(struct dp_node_link *info, struct pp_qos_queue_conf *q_cfg)
+ {
+ 	struct cqm_port_info *deq;
+ 
+@@ -2642,7 +2642,7 @@ int _dp_node_unlink(struct dp_node_link
+ 	return DP_SUCCESS;
+ }
+ 
+-void dump_qos_node_link(struct dp_node_link *cfg)
++static void dump_qos_node_link(struct dp_node_link *cfg)
+ {
+ #if IS_ENABLED(CONFIG_DPM_DATAPATH_DBG)
+ 	if (!cfg || !(dp_dbg_flag & DP_DBG_FLAG_QOS))
+@@ -3326,7 +3326,7 @@ int _dp_link_get(struct dp_qos_link *cfg
+ 	return DP_SUCCESS;
+ }
+ 
+-void dump_qos_link(int res, struct dp_qos_link *old_cfg,
++static void dump_qos_link(int res, struct dp_qos_link *old_cfg,
+ 		struct dp_qos_link *cfg, int flag)
+ {
+ #if IS_ENABLED(CONFIG_DPM_DATAPATH_DBG)
+@@ -4166,14 +4166,14 @@ static int dp_sched_reserve(int inst, in
+ 	return DP_SUCCESS;
+ }
+ 
+-int dp_remove_reserved_node(int inst, int ep, int flags)
++static int dp_remove_reserved_node(int inst, int ep, int flags)
+ {
+ 	dp_sched_remove(inst, ep);
+ 	dp_q_remove(inst, ep);
+ 	return DP_SUCCESS;
+ }
+ 
+-void dump_resv_info(int inst, int ep)
++static void dump_resv_info(int inst, int ep)
+ {
+ 	struct hal_priv *priv = HAL(inst);
+ 	__maybe_unused struct resv_info *r = &priv->resv[ep];
+--- a/hal/datapath_ppv4_session.c
++++ b/hal/datapath_ppv4_session.c
+@@ -93,7 +93,7 @@ int get_dpid_from_gpid(int inst, int gpi
+ 		return -1;
+ }
+ 
+-int get_subif_size(u32 vap_mask)
++static int get_subif_size(u32 vap_mask)
+ {
+ 	u8 i;
+ 
+--- a/hal/datapath_proc.c
++++ b/hal/datapath_proc.c
+@@ -82,7 +82,7 @@ static void set_parser(char **parser, in
+ 	dp_gsw_set_parser(flag, cpu, mpe1, mpe2, mpe3);
+ }
+ 
+-ssize_t proc_parser_write(struct file *file, const char *buf,
++static ssize_t proc_parser_write(struct file *file, const char *buf,
+ 			  size_t count, loff_t *ppos)
+ {
+ 	int num, pce_rule_id, inst = 0;
+@@ -276,7 +276,7 @@ int proc_print_ctp_bp_info(struct seq_fi
+ 	return 0;
+ }
+ 
+-int proc_gpid_dump(struct seq_file *s, int pos)
++static int proc_gpid_dump(struct seq_file *s, int pos)
+ {
+ 	int inst = 0;
+ 	struct dp_gpid_map_table *m = &HAL(inst)->gp_dp_map[pos];
+@@ -306,7 +306,7 @@ EXIT:
+ 	return pos;
+ }
+ 
+-int proc_deq_hal_dump(struct seq_file *s, int pos)
++static int proc_deq_hal_dump(struct seq_file *s, int pos)
+ {
+ 	int inst = 0;
+ 	struct cqm_deq_stat *m = &HAL(inst)->deq_port_stat[pos];
+@@ -339,7 +339,7 @@ EXIT:
+ 	return pos;
+ }
+ 
+-int proc_deq_child_hal_dump(struct seq_file *s, int pos)
++static int proc_deq_child_hal_dump(struct seq_file *s, int pos)
+ {
+ 	int inst = 0;
+ 	struct cqm_deq_stat *m = &HAL(inst)->deq_port_stat[pos];
+@@ -548,7 +548,7 @@ EXIT:
+ }
+ EXPORT_SYMBOL(proc_node_hal_dump);
+ 
+-ssize_t proc_node_hal_write(struct file *file, const char *buf,
++static ssize_t proc_node_hal_write(struct file *file, const char *buf,
+ 			  size_t count, loff_t *ppos)
+ {
+ 	int node_id = 0;
+@@ -596,7 +596,7 @@ EXIT:
+ }
+ 
+ 
+-int proc_queue_hal_dump(struct seq_file *s, int pos)
++static int proc_queue_hal_dump(struct seq_file *s, int pos)
+ {
+ 	int inst = 0;
+ 	struct pp_queue_stat *m = &HAL(inst)->qos_queue_stat[pos];
+--- a/hal/datapath_spl_conn.c
++++ b/hal/datapath_spl_conn.c
+@@ -20,6 +20,7 @@
+ #include "datapath_misc.h"
+ #include "datapath_ppv4.h"
+ #include "datapath_ppv4_session.h"
++#include "datapath_spl_conn.h"
+ 
+ /* disable optimization in debug mode: push */
+ DP_NO_OPTIMIZE_PUSH
+@@ -37,7 +38,7 @@ static const struct spl_conn_name spl_co
+ 	{DP_SPL_PP_DUT, "PP_DUT"}
+ };
+ 
+-char *get_spl_name(enum DP_SPL_TYPE type)
++static char *get_spl_name(enum DP_SPL_TYPE type)
+ {
+ 	int i;
+ 
+@@ -545,7 +546,7 @@ static int add_spl_conn(int inst, struct
+ 			return DP_FAILURE;
+ 		}
+ 	} else {
+-		dp_strlcpy(sif->device_name, get_spl_name(conn->type),
++		dp_strscpy(sif->device_name, get_spl_name(conn->type),
+ 			   sizeof(sif->device_name));
+ 	}
+ 
+@@ -763,7 +764,7 @@ exit:
+ 	return ret;
+ }
+ 
+-int spl_conn_get(int inst, enum DP_SPL_TYPE type,
++static int spl_conn_get(int inst, enum DP_SPL_TYPE type,
+ 		    struct dp_spl_cfg *conns, u8 total)
+ {
+ 	struct hal_priv *hal = HAL(inst);
+--- a/hal/datapath_switchdev.c
++++ b/hal/datapath_switchdev.c
+@@ -17,6 +17,7 @@
+ #include "../datapath.h"
+ #include "../datapath_instance.h"
+ #include "datapath_misc.h"
++#include "datapath_switchdev.h"
+ 
+ /* disable optimization in debug mode: push */
+ DP_NO_OPTIMIZE_PUSH
+--- a/hal/datapath_tc_asym_vlan.c
++++ b/hal/datapath_tc_asym_vlan.c
+@@ -12,6 +12,7 @@
+ #include <net/datapath_api.h>
+ #include <net/datapath_api_vlan.h>
+ #include "../datapath.h"
++#include "datapath_misc.h"
+ /***************************
+  *	Code for TC VLAN
+  ***************************/
+--- a/hal/datapath_tx.c
++++ b/hal/datapath_tx.c
+@@ -18,6 +18,7 @@
+ #include "../datapath_instance.h"
+ #include "../datapath_trace.h"
+ #include "datapath_misc.h"
++#include "datapath_tx.h"
+ 
+ /* disable optimization in debug mode: push */
+ DP_NO_OPTIMIZE_PUSH

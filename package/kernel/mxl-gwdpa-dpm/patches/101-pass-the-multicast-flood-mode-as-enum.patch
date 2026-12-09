@@ -1,0 +1,24 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] gwdpa-dpm: pass the multicast flood mode as enum br_mcast_flood_mode
+
+The swdev_bridge_mcast_flood callback is declared with a bool in
+hal/datapath_switchdev.h, but the caller and the implementation use
+enum br_mcast_flood_mode. BR_MCAST_FLOOD_CPU (2) arrived as 1, which is
+BR_MCAST_FLOOD_DISCARD. The mxl-datapath package has the same fix in
+include/net/datapath_inst.h.
+
+Vendor issue K19.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/hal/datapath_switchdev.h
++++ b/hal/datapath_switchdev.h
+@@ -24,6 +24,7 @@ int dp_swdev_bridge_port_flags_set(struc
+ int dp_swdev_bridge_port_flags_get(int inst, int bport, unsigned long *flags);
+ int dp_swdev_port_learning_limit_set(int inst, int bport, int learning_limit,
+ 				     struct dp_dev *dev);
+-int dp_swdev_bridge_mcast_flood(int inst, int br_id, bool enable);
++int dp_swdev_bridge_mcast_flood(int inst, int br_id,
++				enum br_mcast_flood_mode mcast_flood);
+ bool is_valid_domain(int inst, int curr_bp, int bp_member);
+ #endif
