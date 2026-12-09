@@ -1,0 +1,336 @@
+From: Zahari Doychev <zahari.doychev@intel.com>
+Date: Fri, 18 Feb 2022 09:43:19 +0100
+Subject: [PATCH] tc: colmark: new action to support color marking
+
+This is the user space part needed to set up color marking in the
+offload path. The action carries the color marking mode, the drop
+precedence and the meter type of a policer. The MaxLinear tc offload
+driver (qos_tc) reads it next to a police action.
+
+Port of the MaxLinear UPDK 9.1.100 patch
+800-0021-tc-colmark-new-action-to-support-color-marking.patch
+(pon-iproute2, iproute2 6.3.0) to iproute2 6.18:
+
+- The parse and print functions take a const struct action_util, and
+  print_action_control() and print_tm() have no FILE argument.
+- The attributes are added with addattr_nest() and addattr_nest_end().
+- The control word is parsed with parse_action_control_dflt(). The
+  6.3.0 code used action_a2n() and NEXT_ARG(), which stops with
+  "Command line is not complete" if the control word is the last
+  argument.
+- The header is include/uapi/linux/tc_act/tc_colmark.h, the same file
+  as in the kernel.
+- TCA_ID_COLMARK is a new id at the end of enum tca_id, as in the
+  OpenWrt kernel of the mxl target. The 6.3.0 patch used the value 27,
+  which is TCA_ID_CTINFO. tc does not send the id: the kernel finds the
+  action by its kind name "colmark".
+- action_n2a() stays static. The 6.3.0 patch exported it without a
+  user.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ include/uapi/linux/pkt_cls.h           |   1 +
+ include/uapi/linux/tc_act/tc_colmark.h |  48 +++++++
+ tc/Makefile                            |   1 +
+ tc/m_colmark.c                         | 225 +++++++++++++++++++++++++++++++++
+ 4 files changed, 275 insertions(+)
+
+--- a/include/uapi/linux/pkt_cls.h
++++ b/include/uapi/linux/pkt_cls.h
+@@ -139,6 +139,7 @@ enum tca_id {
+ 	TCA_ID_MPLS,
+ 	TCA_ID_CT,
+ 	TCA_ID_GATE,
++	TCA_ID_COLMARK,
+ 	/* other actions go here */
+ 	__TCA_ID_MAX = 255
+ };
+--- /dev/null
++++ b/include/uapi/linux/tc_act/tc_colmark.h
+@@ -0,0 +1,48 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++/******************************************************************************
++ *
++ * Copyright (c) 2022 MaxLinear, Inc.
++ *
++ *****************************************************************************/
++#ifndef __LINUX_TC_COLMARK_H
++#define __LINUX_TC_COLMARK_H
++
++#include <linux/pkt_cls.h>
++
++#define COLMARK_F_MODE			0x1
++#define COLMARK_F_DROP_PRECEDENCE	0x2
++#define COLMARK_F_METER_TYPE		0x4
++
++enum tc_drop_precedence {
++	TC_COLMARK_NO_MARKING,
++	TC_COLMARK_INTERNAL = 1,
++	TC_COLMARK_DEI = 2,
++	TC_COLMARK_PCP_8P0D = 3,
++	TC_COLMARK_PCP_7P1D = 4,
++	TC_COLMARK_PCP_6P2D = 5,
++	TC_COLMARK_PCP_5P3D = 6,
++	TC_COLMARK_DSCP_AF = 7,
++};
++
++enum tc_meter_type {
++	TC_COLMARK_SRTCM,
++	TC_COLMARK_TRTCM,
++};
++
++struct tc_colmark {
++	tc_gen;
++};
++
++enum {
++	TCA_COLMARK_UNSPEC,
++	TCA_COLMARK_TM,
++	TCA_COLMARK_PARMS,
++	TCA_COLMARK_MODE,
++	TCA_COLMARK_DROP_PRECEDENCE,
++	TCA_COLMARK_METER_TYPE,
++	TCA_COLMARK_PAD,
++	__TCA_COLMARK_MAX
++};
++#define TCA_COLMARK_MAX (__TCA_COLMARK_MAX - 1)
++
++#endif
+--- a/tc/Makefile
++++ b/tc/Makefile
+@@ -51,6 +51,7 @@ TCMODULES += m_tunnel_key.o
+ TCMODULES += m_sample.o
+ TCMODULES += m_ct.o
+ TCMODULES += m_gate.o
++TCMODULES += m_colmark.o
+ TCMODULES += p_ip.o
+ TCMODULES += p_ip6.o
+ TCMODULES += p_icmp.o
+--- /dev/null
++++ b/tc/m_colmark.c
+@@ -0,0 +1,225 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <string.h>
++#include "utils.h"
++#include "tc_util.h"
++#include <linux/tc_act/tc_colmark.h>
++
++static const struct colmark_m2n {
++	const char *m;
++	__u8 n;
++} m2n[] = {
++	{"none", TC_COLMARK_NO_MARKING},
++	{"internal", TC_COLMARK_INTERNAL},
++	{"dei", TC_COLMARK_DEI},
++	{"pcp_8p0d", TC_COLMARK_PCP_8P0D},
++	{"pcp_7p1d", TC_COLMARK_PCP_7P1D},
++	{"pcp_6p2d", TC_COLMARK_PCP_6P2D},
++	{"pcp_5p3d", TC_COLMARK_PCP_5P3D},
++	{"dscp_af", TC_COLMARK_DSCP_AF},
++	{ NULL },
++};
++
++static int marker_m2n(char *arg, __u8 *res)
++{
++	const struct colmark_m2n *iter;
++
++	for (iter = m2n; iter->m; iter++) {
++		if (matches(arg, iter->m) != 0)
++			continue;
++		*res = iter->n;
++		return 0;
++	}
++
++	return -1;
++}
++
++static const char *marker_n2m(__u8 drop_p)
++{
++	const struct colmark_m2n *iter;
++
++	for (iter = m2n; iter->m; iter++) {
++		if (iter->n != drop_p)
++			continue;
++		return iter->m;
++	}
++
++	return "";
++}
++
++static void print_drop_p_alg(void)
++{
++	const struct colmark_m2n *iter;
++
++	for (iter = m2n; iter->m; iter++)
++		fprintf(stderr, "\t\"%s\"\n", iter->m);
++	fprintf(stderr, "\n");
++}
++
++static void explain(void)
++{
++	fprintf(stderr,
++		"Usage:\tcolmark [ blind ] [ marker DROP_P ] [ mtype TYPE ]\n"
++		"\t'blind' enables color blind mode\n"
++		"\tTYPE is one of srTCM or trTCM\n"
++		"\tDROP_P(drop_precedence) is:\n");
++	print_drop_p_alg();
++}
++
++static void
++usage(void)
++{
++	explain();
++	exit(-1);
++}
++
++static int
++parse_colmark(const struct action_util *a, int *argc_p, char ***argv_p,
++	      int tca_id, struct nlmsghdr *n)
++{
++	int argc = *argc_p;
++	char **argv = *argv_p;
++	int ok = 0;
++	struct rtattr *tail;
++	__u8 mode = 0, marker = 0, mtype = 0;
++	__u32 flags = 0;
++	struct tc_colmark sel = {};
++
++	if (matches(*argv, "colmark") != 0)
++		return -1;
++
++	NEXT_ARG();
++
++	while (argc > 0) {
++		if (matches(*argv, "blind") == 0) {
++			mode = 1;
++			ok++;
++		} else if (matches(*argv, "marker") == 0) {
++			flags |= COLMARK_F_DROP_PRECEDENCE;
++			NEXT_ARG();
++			if (marker_m2n(*argv, &marker)) {
++				fprintf(stderr, "drop precedence is one of:\n");
++				print_drop_p_alg();
++				return -1;
++			}
++			ok++;
++		} else if (matches(*argv, "mtype") == 0) {
++			flags |= COLMARK_F_METER_TYPE;
++			NEXT_ARG();
++			if (matches(*argv, "srTCM") == 0)
++				mtype = TC_COLMARK_SRTCM;
++			else if (matches(*argv, "trTCM") == 0)
++				mtype = TC_COLMARK_TRTCM;
++			else {
++				fprintf(stderr,
++					"meter type should be srTCM/trTCM\n");
++				return -1;
++			}
++			ok++;
++		} else if (matches(*argv, "help") == 0) {
++			usage();
++		} else {
++			break;
++		}
++		argc--;
++		argv++;
++	}
++
++	parse_action_control_dflt(&argc, &argv, &sel.action, false,
++				  TC_ACT_PIPE);
++
++	if (argc) {
++		if (matches(*argv, "index") == 0) {
++			NEXT_ARG();
++			if (get_u32(&sel.index, *argv, 10)) {
++				fprintf(stderr, "colmark: Illegal \"index\"\n");
++				return -1;
++			}
++			argc--;
++			argv++;
++			ok++;
++		}
++	}
++
++	if (!ok) {
++		explain();
++		return -1;
++	}
++
++	tail = addattr_nest(n, MAX_MSG, tca_id);
++	addattr_l(n, MAX_MSG, TCA_COLMARK_PARMS, &sel, sizeof(sel));
++	addattr8(n, MAX_MSG, TCA_COLMARK_MODE, mode);
++	if (flags & COLMARK_F_DROP_PRECEDENCE)
++		addattr8(n, MAX_MSG, TCA_COLMARK_DROP_PRECEDENCE, marker);
++	if (flags & COLMARK_F_METER_TYPE)
++		addattr8(n, MAX_MSG, TCA_COLMARK_METER_TYPE, mtype);
++	addattr_nest_end(n, tail);
++
++	*argc_p = argc;
++	*argv_p = argv;
++	return 0;
++}
++
++static int print_colmark(const struct action_util *au, FILE *f,
++			 struct rtattr *arg)
++{
++	struct rtattr *tb[TCA_COLMARK_MAX + 1];
++	__u8 *mode = NULL, *marker = NULL, *mtype = NULL;
++	struct tc_colmark *p = NULL;
++
++	if (arg == NULL)
++		return -1;
++
++	parse_rtattr_nested(tb, TCA_COLMARK_MAX, arg);
++
++	if (tb[TCA_COLMARK_PARMS] == NULL) {
++		fprintf(stderr, "Missing colmark parameters\n");
++		return -1;
++	}
++	p = RTA_DATA(tb[TCA_COLMARK_PARMS]);
++
++	print_string(PRINT_ANY, "kind", "%s ", "colmark");
++
++	if (tb[TCA_COLMARK_MODE] != NULL) {
++		mode = RTA_DATA(tb[TCA_COLMARK_MODE]);
++		print_string(PRINT_ANY, "mode", " mode %s",
++			     *mode ? "blind" : "color-aware");
++	}
++	if (tb[TCA_COLMARK_DROP_PRECEDENCE] != NULL) {
++		marker = RTA_DATA(tb[TCA_COLMARK_DROP_PRECEDENCE]);
++		print_string(PRINT_ANY, "marker", " marker %s",
++			     marker_n2m(*marker));
++	}
++	if (tb[TCA_COLMARK_METER_TYPE] != NULL) {
++		mtype = RTA_DATA(tb[TCA_COLMARK_METER_TYPE]);
++		print_string(PRINT_ANY, "type", " type %s",
++			     *mtype == TC_COLMARK_SRTCM ? "srTCM" : "trTCM");
++	}
++
++	print_action_control(" ", p->action, "");
++
++	print_nl();
++	print_uint(PRINT_ANY, "index", "\t index %u", p->index);
++	print_int(PRINT_ANY, "ref", " ref %d", p->refcnt);
++	print_int(PRINT_ANY, "bind", " bind %d", p->bindcnt);
++
++	if (show_stats) {
++		if (tb[TCA_COLMARK_TM]) {
++			struct tcf_t *tm = RTA_DATA(tb[TCA_COLMARK_TM]);
++
++			print_tm(tm);
++		}
++	}
++
++	print_nl();
++
++	return 0;
++}
++
++struct action_util colmark_action_util = {
++	.id = "colmark",
++	.parse_aopt = parse_colmark,
++	.print_aopt = print_colmark,
++};

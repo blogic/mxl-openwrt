@@ -1,0 +1,54 @@
+From: Maxlinear <nobody@maxlinear.com>
+Date: Fri, 18 Feb 2022 10:00:33 +0100
+Subject: [PATCH] tc: vlan: allow a modify with only a priority or a protocol
+
+The vlan modify action can change the priority or the protocol of a
+tag without a VLAN ID. This allows to change only the PCP value of a
+tag, for example. A modify needs at least one of id, priority and
+protocol. A push still needs an id.
+
+The kernel of the OpenWrt mxl target accepts such a modify (act_vlan
+with the MaxLinear change), and the MaxLinear tc offload driver
+(qos_tc) keeps the fields of the tag that the rule does not name.
+
+Port of the MaxLinear UPDK 9.1.100 patch 800-0025-Extend-vlan.patch
+(pon-iproute2, iproute2 6.3.0) to iproute2 6.18. The usage text now
+shows the id of a modify as optional.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ tc/m_vlan.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+--- a/tc/m_vlan.c
++++ b/tc/m_vlan.c
+@@ -28,7 +28,7 @@ static void explain(void)
+ 	fprintf(stderr,
+ 		"Usage: vlan pop [CONTROL]\n"
+ 		"       vlan push [ protocol VLANPROTO ] id VLANID [ priority VLANPRIO ] [CONTROL]\n"
+-		"       vlan modify [ protocol VLANPROTO ] id VLANID [ priority VLANPRIO ] [CONTROL]\n"
++		"       vlan modify [ protocol VLANPROTO ] [ id VLANID ] [ priority VLANPRIO ] [CONTROL]\n"
+ 		"       vlan pop_eth [CONTROL]\n"
+ 		"       vlan push_eth dst_mac LLADDR src_mac LLADDR [CONTROL]\n"
+ 		"       VLANPROTO is one of 802.1Q or 802.1AD\n"
+@@ -175,11 +175,19 @@ static int parse_vlan(const struct actio
+ 		}
+ 	}
+ 
+-	if (has_push_attribs(action) && !id_set) {
++	if (action == TCA_VLAN_ACT_PUSH && !id_set) {
+ 		fprintf(stderr, "id needs to be set for %s\n",
+ 			action_names[action]);
+ 		explain();
+ 		return -1;
++	}
++
++	if (action == TCA_VLAN_ACT_MODIFY &&
++	    !id_set && !prio_set && !proto_set) {
++		fprintf(stderr, "id, prio or proto needs to be set for %s\n",
++			action_names[action]);
++		explain();
++		return -1;
+ 	}
+ 
+ 	if (action == TCA_VLAN_ACT_PUSH_ETH) {
