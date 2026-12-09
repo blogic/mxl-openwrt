@@ -8,10 +8,36 @@ define Device/mxl_mxl25641-hdk-6
   DEVICE_MODEL  := MxL25641-HDK-6
   DEVICE_DTS    := mxl25641-hdk-6
   DEVICE_PACKAGES := \
+	kmod-gre \
+	kmod-gre6 \
+	kmod-ip6-tunnel \
+	kmod-ipip \
+	kmod-mxl-directconnect-dp \
+	kmod-mxl-dpl \
+	kmod-mxl-eth \
+	kmod-mxl-gwdpa-dpm \
+	kmod-mxl-mcast-helper \
+	kmod-mxl-mib-counters \
+	kmod-mxl-p34x-fwdl \
+	kmod-mxl-pp-net-adapter \
+	kmod-mxl-ppa-api \
+	kmod-mxl-ppa-sw-accel \
+	kmod-mxl-qos-tc \
+	kmod-mxl-toe \
+	kmod-mxl-umt \
+	kmod-phy-aquantia \
 	kmod-phy-lgm-usb \
+	kmod-phy-marvell \
+	kmod-phy-marvell-10g \
+	kmod-phy-realtek \
+	kmod-sched \
+	kmod-sit \
 	kmod-usb-dwc3 \
 	kmod-usb-dwc3-of-simple \
-	kmod-usb3
+	kmod-usb3 \
+	ppacmd \
+	rtl826x-firmware \
+	tc-tiny
 endef
 TARGET_DEVICES += mxl_mxl25641-hdk-6
 
@@ -24,6 +50,7 @@ define Device/mxl_mxl25641-hdk-6-softpath
 	ethtool \
 	ip-bridge \
 	kmod-dsa-mxl-lgm-gswip \
+	kmod-mxl-epu \
 	kmod-phy-aquantia \
 	kmod-phy-lgm-usb \
 	kmod-phy-marvell \

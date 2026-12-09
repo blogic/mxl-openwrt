@@ -5,10 +5,616 @@
 
 /dts-v1/;
 
+#include <dt-bindings/soc/mxl,firewall.h>
+
 #include "urx641.dtsi"
+#include "lightning_mountain-datapath.dtsi"
 #include "mxl25641-hdk-6.dtsi"
 
 / {
 	compatible = "mxl,mxl25641-hdk-6", "mxl,urx641", "mxl,lgm", "intel,lgm";
 	model = "MaxLinear MxL25641-HDK-6";
+
+	sfp_wan0: sfp-wan0 {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c2>;
+		los-gpios = <&gpio2 5 GPIO_ACTIVE_HIGH>;
+		mod-def0-gpios = <&gpio2 18 GPIO_ACTIVE_LOW>;
+		maximum-power-milliwatt = <3000>;
+		tx-disable-gpios = <&gpio2 9 GPIO_ACTIVE_HIGH>;
+		tx-fault-gpios = <&gpio2 8 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&gpio0 {
+	sfp-bosa-ctl-hog {
+		gpio-hog;
+		gpios = <31 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "sfp_bosa_ctl";
+	};
+};
+
+&pinctrl {
+	pinctrl_mdio_mdc_lan: mdio-mdc-lan-pins {
+		pins = <94>;
+		function = "mdio_mdc_lan";
+		pinmux = <1>;
+		groups = "mdio_mdc_lan";
+		drive-strength = <3>;
+	};
+
+	pinctrl_mdio_mdo_lan: mdio-mdo-lan-pins {
+		pins = <95>;
+		function = "mdio_mdo_lan";
+		pinmux = <1>;
+		groups = "mdio_mdo_lan";
+	};
+
+	pinctrl_i2c2: i2c2-pins {
+		pins = <70>, <71>;
+		function = "I2C_PON";
+		pinmux = <1>, <1>;
+		groups = "I2C_PON";
+		drive-open-drain = <1>;
+	};
+};
+
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c2>;
+	status = "okay";
+};
+
+&combophy0 {
+	resets = <&rcu0 0x50 0x06>,
+		 <&rcu0 0x50 0x11>,
+		 <&rcu0 0x50 0x0c>,
+		 <&rcu0 0x50 0x0d>;
+	intel,phy-mode = <PHY_TYPE_XPCS>;
+	status = "okay";
+};
+
+&linux_cma {
+	size = <0x22800000>;
+};
+
+&soc {
+	wav_port_resv: wav_port_resv {
+		mxl,wav-port-resv = <3 4>;
+	};
+};
+
+&icc_pool {
+	size = <0x1000000>;
+	perm = <NOC_RW_PERM>;
+};
+
+&rw_pool {
+	size = <0x2100000>;
+	perm = <NOC_RW_PERM>;
+};
+
+&cpu_pool {
+	size = <0x3720000>;
+	perm = <NOC_RW_PERM>;
+};
+
+&sys_pool {
+	size = <0x15450000>;
+	perm = <NOC_RD_PERM>;
+};
+
+&ro_pool {
+	size = <0x618000>;
+	perm = <NOC_RD_PERM>;
+};
+
+&cqm_lgm {
+	mxl,cqm_clkrate = <800000000>;
+	mxl,wav700 = <1>;
+	mxl,wav-port-resv = <&wav_port_resv>;
+
+	cqm,bm_pools {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pool@0 {
+			reg = <0>;
+			pool,buff_sz = <256>;
+			pool,pool-num_buffs = <128>;
+			pool,type = <SSB_NIOC_SHARED>;
+		};
+
+		pool@1 {
+			reg = <1>;
+			pool,buff_sz = <512>;
+			pool,pool-num_buffs = <154752>;
+			pool,type = <CQM_NIOC_SHARED>;
+		};
+
+		pool@2 {
+			reg = <2>;
+			pool,buff_sz = <2048>;
+			pool,pool-num_buffs = <120000>;
+			pool,type = <CQM_NIOC_SHARED>;
+		};
+
+		pool@3 {
+			reg = <3>;
+			pool,buff_sz = <9216>;
+			pool,pool-num_buffs = <3456>;
+			pool,type = <CQM_NIOC_SHARED>;
+		};
+
+		pool@4 {
+			reg = <4>;
+			pool,buff_sz = <0>;
+			pool,pool-num_buffs = <0>;
+			pool,type = <CQM_NIOC_SHARED>;
+		};
+
+		pool@5 {
+			reg = <5>;
+			pool,buff_sz = <2048>;
+			pool,pool-num_buffs = <128>;
+			pool,type = <CQM_NIOC_ISOLATED>;
+		};
+
+		pool@6 {
+			reg = <6>;
+			pool,buff_sz = <512>;
+			pool,pool-num_buffs = <128>;
+			pool,type = <CQM_CPU_ISOLATED>;
+		};
+
+		pool@7 {
+			reg = <7>;
+			pool,buff_sz = <2048>;
+			pool,pool-num_buffs = <4160>;
+			pool,type = <CQM_CPU_ISOLATED>;
+		};
+
+		pool@8 {
+			reg = <8>;
+			pool,buff_sz = <9472>;
+			pool,pool-num_buffs = <768>;
+			pool,type = <CQM_CPU_ISOLATED>;
+		};
+
+		pool@9 {
+			reg = <9>;
+			pool,buff_sz = <0>;
+			pool,pool-num_buffs = <0>;
+			pool,type = <CQM_CPU_ISOLATED>;
+		};
+
+		pool@10 {
+			reg = <10>;
+			pool,buff_sz = <65536>;
+			pool,pool-num_buffs = <640>;
+			pool,type = <LROUC_IOC_ISOLATED>;
+		};
+
+		pool@11 {
+			reg = <11>;
+			pool,buff_sz = <2048>;
+			pool,pool-num_buffs = <64>;
+			pool,type = <SSB_LROUC_NIOC_SHARED>;
+		};
+	};
+
+	cqm,bm_policies {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		bm_policy@0 {
+			reg = <0>;
+			policy,pool = <0 DP_RES_ID_SYS>,
+				      <1 DP_RES_ID_SYS>;
+			policy,alloc = <64 32896>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@1 {
+			reg = <1>;
+			policy,pool = <1 DP_RES_ID_SYS>;
+			policy,alloc = <8192 32768>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@2 {
+			reg = <2>;
+			policy,pool = <2 DP_RES_ID_SYS>;
+			policy,alloc = <4096 20480>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@3 {
+			reg = <3>;
+			policy,pool = <3 DP_RES_ID_SYS>;
+			policy,alloc = <693 1386>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@5 {
+			reg = <5>;
+			policy,pool = <11 DP_RES_ID_LROUC>,
+				      <2 DP_RES_ID_LROUC>;
+			policy,alloc = <1625 3251>;
+			policy,direction = <CQM_RX>;
+		};
+
+		bm_policy@12 {
+			reg = <12>;
+			policy,pool = <2 DP_RES_ID_VRX>;
+			policy,alloc = <1000 1000>;
+			policy,direction = <CQM_RX>;
+		};
+
+		bm_policy@13 {
+			reg = <13>;
+			policy,pool = <1 DP_RES_ID_VRX>;
+			policy,alloc = <500 500>;
+			policy,direction = <CQM_TX>;
+		};
+
+		bm_policy@14 {
+			reg = <14>;
+			policy,pool = <2 DP_RES_ID_VRX>;
+			policy,alloc = <470 470>;
+			policy,direction = <CQM_TX>;
+		};
+
+		bm_policy@15 {
+			reg = <15>;
+			policy,pool = <3 DP_RES_ID_VRX>;
+			policy,alloc = <64 64>;
+			policy,direction = <CQM_TX>;
+		};
+
+		bm_policy@17 {
+			reg = <17>;
+			policy,pool = <5 DP_RES_ID_VOICE0>;
+			policy,alloc = <64 128>;
+			policy,direction = <CQM_RX>;
+		};
+
+		bm_policy@18 {
+			reg = <18>;
+			policy,pool = <6 DP_RES_ID_CPU>;
+			policy,alloc = <128 128>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@19 {
+			reg = <19>;
+			policy,pool = <7 DP_RES_ID_CPU>;
+			policy,alloc = <2048 4160>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@20 {
+			reg = <20>;
+			policy,pool = <8 DP_RES_ID_CPU>;
+			policy,alloc = <768 768>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@22 {
+			reg = <22>;
+			policy,pool = <2 DP_RES_ID_WAV700>;
+			policy,alloc = <20000 40000>;
+			policy,direction = <CQM_RX>;
+		};
+
+		bm_policy@23 {
+			reg = <23>;
+			policy,pool = <2 DP_RES_ID_WAV700>;
+			policy,alloc = <40000 80000>;
+			policy,direction = <CQM_TX>;
+		};
+
+		bm_policy@30 {
+			reg = <30>;
+			policy,pool = <2 DP_RES_ID_DOCSIS_MPEG>;
+			policy,alloc = <512 2048>;
+			policy,direction = <CQM_TX_RX>;
+		};
+
+		bm_policy@31 {
+			reg = <31>;
+			policy,pool = <10 DP_RES_ID_LROUC>;
+			policy,alloc = <640 640>;
+			policy,direction = <CQM_RX>;
+		};
+	};
+};
+
+&chipid {
+	assigned-clocks = <&cgu0 LGM_CLK_NGI>;
+	assigned-clock-rates = <600000000>;
+};
+
+&ppv4 {
+	assigned-clocks = <&cgu0 LGM_CLK_PP_HW>;
+	assigned-clock-rates = <600000000>;
+};
+
+&gsw_mac0 {
+	xpcs = <&wan_xpcs>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_mdio_mdc_lan>, <&pinctrl_mdio_mdo_lan>;
+};
+
+&gsw_mac1 {
+	xpcs = <&hsiol_xpcs0>;
+	usxgmii;
+};
+
+&gsw_mac7 {
+	usxgmii;
+};
+
+&mac0_mdio {
+	mdc-clkdiv = <62>;
+
+	gphy0: ethernet-phy@10 {
+		compatible = "ethernet-phy-id67c9.dc00";
+		reg = <0x10>;
+		mxl,usxgmii-reach = <1>;
+	};
+
+	gphy1: ethernet-phy@11 {
+		compatible = "ethernet-phy-id67c9.dc00";
+		reg = <0x11>;
+		mxl,usxgmii-reach = <1>;
+	};
+
+	gphy2: ethernet-phy@12 {
+		compatible = "ethernet-phy-id67c9.dc00";
+		reg = <0x12>;
+		mxl,usxgmii-reach = <1>;
+	};
+
+	gphy3: ethernet-phy@13 {
+		compatible = "ethernet-phy-id67c9.dc00";
+		reg = <0x13>;
+		mxl,usxgmii-reach = <1>;
+	};
+
+	rtl8261n_phy_8: ethernet-phy@8 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <8>;
+		reset-gpios = <&gpio0 29 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&p34x {
+	phyaddr = <0x10>;
+};
+
+&lan_xpcs {
+	rx_attn_lvl = <0 0 0 7 7 7 7 7>;
+	rx_ctle_boost = <18 18 18 0 0 0 0 0>;
+	rx_ctle_pole = <0 0 0 2 2 2 2 2>;
+	rx_vga1_gain = <4 4 4 5 5 5 5 5>;
+	rx_vga2_gain = <4 4 4 5 5 5 5 5>;
+	rx_dfe_bypass = <1 1 1 1 1 1 1 1>;
+	cont_adapt_en = <0 0 0 1 1 1 1 1>;
+	rx_cali = <0 0 0 0 0 0 0 0>;
+	tx_vboost_en = <1 1 1 1 1 1 1 1>;
+	tx_vboost_lvl = <5 5 5 5 5 5 5 5>;
+	tx_iboost_lvl = <15 15 15 15 15 15 15 15>;
+	tx_eq_main = <16 16 19 40 40 40 40 40>;
+	tx_eq_pre = <4 4 4 0 0 0 0 0>;
+	tx_eq_post = <4 4 4 0 0 0 0 0>;
+	tx_eq_ovrride = <1 1 1 1 1 1 1 1>;
+	status = "okay";
+};
+
+&wan_xpcs_phy {
+	status = "okay";
+};
+
+&wan_xpcs {
+	xpcs-cl37 = <1 3 3 0 0 1 0 1>;
+	rx_attn_lvl = <0 0 0 0 0 0 0 0>;
+	rx_ctle_boost = <18 18 18 16 16 16 16 16>;
+	rx_ctle_pole = <0 0 0 2 2 2 2 2>;
+	rx_vga1_gain = <4 4 4 5 5 5 5 5>;
+	rx_vga2_gain = <4 4 4 5 5 5 5 5>;
+	rx_dfe_bypass = <1 1 1 0 0 0 0 0>;
+	cont_adapt_en = <0 0 0 1 1 1 1 1>;
+	rx_cali = <0 0 0 0 0 0 0 0>;
+	tx_vboost_en = <1 1 1 1 1 1 1 1>;
+	tx_vboost_lvl = <5 5 5 5 5 5 5 5>;
+	tx_iboost_lvl = <15 15 15 15 15 15 15 15>;
+	tx_eq_main = <16 16 19 28 28 28 28 28>;
+	tx_eq_pre = <4 4 4 16 16 16 16 16>;
+	tx_eq_post = <4 4 4 32 32 32 32 32>;
+	tx_eq_ovrride = <1 1 1 1 1 1 1 1>;
+	status = "okay";
+};
+
+&hsiol_xpcs1 {
+	xpcs-mode = <5>;
+	rx_attn_lvl = <0 0 0 0 0 0 0 0>;
+	rx_ctle_boost = <18 18 18 16 16 16 16 16>;
+	rx_ctle_pole = <0 0 0 2 2 2 2 2>;
+	rx_vga1_gain = <4 4 4 5 5 5 5 5>;
+	rx_vga2_gain = <4 4 4 5 5 5 5 5>;
+	rx_dfe_bypass = <1 1 1 0 0 0 0 0>;
+	cont_adapt_en = <0 0 0 1 1 1 1 1>;
+	rx_cali = <1 1 1 1 1 1 1 1>;
+	tx_vboost_en = <1 1 1 1 1 1 1 1>;
+	tx_vboost_lvl = <5 5 5 5 5 5 5 5>;
+	tx_iboost_lvl = <15 15 15 15 15 15 15 15>;
+	tx_eq_main = <16 16 19 28 28 28 28 28>;
+	tx_eq_pre = <4 4 4 16 16 16 16 16>;
+	tx_eq_post = <4 4 4 32 32 32 32 32>;
+	tx_eq_ovrride = <1 1 1 1 1 1 1 1>;
+};
+
+&hsiol_xpcs0 {
+	xpcs-mode = <5>;
+	rx_attn_lvl = <0 0 0 0 0 0 0 0>;
+	rx_ctle_boost = <18 18 18 16 16 16 16 16>;
+	rx_ctle_pole = <0 0 0 2 2 2 2 2>;
+	rx_vga1_gain = <4 4 4 5 5 5 5 5>;
+	rx_vga2_gain = <4 4 4 5 5 5 5 5>;
+	rx_dfe_bypass = <1 1 1 0 0 0 0 0>;
+	cont_adapt_en = <0 0 0 1 1 1 1 1>;
+	rx_cali = <1 1 1 1 1 1 1 1>;
+	tx_vboost_en = <1 1 1 1 1 1 1 1>;
+	tx_vboost_lvl = <5 5 5 5 5 5 5 5>;
+	tx_iboost_lvl = <15 15 15 15 15 15 15 15>;
+	tx_eq_main = <16 16 19 28 28 28 28 28>;
+	tx_eq_pre = <4 4 4 16 16 16 16 16>;
+	tx_eq_post = <4 4 4 32 32 32 32 32>;
+	tx_eq_ovrride = <1 1 1 1 1 1 1 1>;
+	status = "okay";
+};
+
+&eth {
+	status = "okay";
+
+	lan2: interface@2 {
+		compatible = "mxl,pdi";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		label = "eth0_2";
+		device_type = "network";
+		mxl,dp-dev-port = <5>;
+		mxl,dp-port-id = <5>;
+		mxl,xgmac-id = <5>;
+		mac = <&gsw_mac3>;
+		p34x-xpcs-node = <&lan_xpcs>;
+		managed = "in-band-status";
+		phy = <&gphy0>;
+		phy-mode = "sgmii";
+
+		ethernet@2 {
+			compatible = "mxl,pdi-port";
+			reg = <2>;
+			phy-mode = "rgmii";
+			phy-handle = <&gphy0>;
+		};
+	};
+
+	lan3: interface@3 {
+		compatible = "mxl,pdi";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		label = "eth0_3";
+		device_type = "network";
+		mxl,dp-dev-port = <6>;
+		mxl,dp-port-id = <6>;
+		mxl,xgmac-id = <6>;
+		mac = <&gsw_mac4>;
+		p34x-xpcs-node = <&lan_xpcs>;
+		managed = "in-band-status";
+		phy = <&gphy1>;
+		phy-mode = "sgmii";
+
+		ethernet@3 {
+			compatible = "mxl,pdi-port";
+			reg = <3>;
+			phy-mode = "rgmii";
+			phy-handle = <&gphy1>;
+		};
+	};
+
+	lan4: interface@4 {
+		compatible = "mxl,pdi";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		label = "eth0_4";
+		device_type = "network";
+		mxl,dp-dev-port = <7>;
+		mxl,dp-port-id = <7>;
+		mxl,xgmac-id = <7>;
+		mac = <&gsw_mac5>;
+		p34x-xpcs-node = <&lan_xpcs>;
+		managed = "in-band-status";
+		phy = <&gphy2>;
+		phy-mode = "sgmii";
+
+		ethernet@4 {
+			compatible = "mxl,pdi-port";
+			reg = <4>;
+			phy-mode = "rgmii";
+			phy-handle = <&gphy2>;
+		};
+	};
+
+	lan5: interface@5 {
+		compatible = "mxl,pdi";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		label = "eth0_5";
+		device_type = "network";
+		mxl,dp-dev-port = <8>;
+		mxl,dp-port-id = <8>;
+		mxl,xgmac-id = <8>;
+		mac = <&gsw_mac6>;
+		p34x-xpcs-node = <&lan_xpcs>;
+		managed = "in-band-status";
+		phy = <&gphy3>;
+		phy-mode = "sgmii";
+		status = "disabled";
+
+		ethernet@5 {
+			compatible = "mxl,pdi-port";
+			reg = <5>;
+			phy-mode = "rgmii";
+			phy-handle = <&gphy3>;
+		};
+	};
+
+	lan1: interface@1 {
+		compatible = "mxl,pdi";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		label = "eth0_1";
+		device_type = "network";
+		mxl,dp-dev-port = <3>;
+		mxl,dp-port-id = <3>;
+		mxl,dp-port-10g;
+		mxl,xgmac-id = <3>;
+		mac = <&gsw_mac1>;
+		phy = <&rtl8261n_phy_8>;
+		phy-mode = "usxgmii";
+
+		ethernet@1 {
+			compatible = "mxl,pdi-port";
+			reg = <0>;
+			phy-mode = "usxgmii";
+			phy-handle = <&rtl8261n_phy_8>;
+		};
+	};
+
+	wan0: interface@8 {
+		compatible = "mxl,pdi";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		label = "eth1";
+		device_type = "network";
+		mxl,wan = <1>;
+		mxl,dp-dev-port = <2>;
+		mxl,dp-port-id = <2>;
+		mxl,dp-port-10g;
+		mxl,xgmac-id = <2>;
+		mxl,pon_hgu_sim = <0>;
+		mac = <&gsw_mac0>;
+		phy-mode = "10gbase-kr";
+		sfp = <&sfp_wan0>;
+		altname = "sfp0";
+
+		ethernet@8 {
+			compatible = "mxl,pdi-port";
+			reg = <0>;
+			phy-mode = "10gbase-kr";
+		};
+	};
 };

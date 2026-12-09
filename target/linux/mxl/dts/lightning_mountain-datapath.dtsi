@@ -1,0 +1,1529 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Ethernet datapath of the MaxLinear Lightning Mountain (LGM)
+ * x86_64 gateway SoC family.
+ */
+
+#include <dt-bindings/net/mxl,gswss.h>
+#include <dt-bindings/net/mxl,lgm-cqm.h>
+
+/ {
+	dpm: dpm {
+		dpm_qos: dpm_qos {
+			status = "ok";
+
+			default {
+				status = "ok";
+				category = "default";
+				queue_size = <1024>;
+				wred = <0>;
+				codel = <0>;
+			};
+
+			default_inter {
+				status = "ok";
+				category = "default_inter";
+				queue_size = <1024>;
+				wred = <0>;
+				codel = <0>;
+			};
+
+			cpu {
+				status = "ok";
+				category = "cpu";
+				queue_size = <1024>;
+				wred = <0>;
+				codel = <0>;
+			};
+
+			eth_lan {
+				status = "ok";
+				category = "eth_lan";
+				queue_size = <4096>;
+				wred = <0>;
+				codel = <1>;
+			};
+
+			eth_wan {
+				status = "ok";
+				category = "eth_wan";
+				queue_size = <3072>;
+				wred = <0>;
+				codel = <1>;
+			};
+
+			wlan {
+				status = "disabled";
+				category = "wlan";
+				queue_size = <1024>;
+				wred = <0>;
+				codel = <0>;
+			};
+
+			dsl {
+				status = "disabled";
+				category = "dsl";
+				queue_size = <1024>;
+				wred = <0>;
+				codel = <0>;
+			};
+
+			direct {
+				status = "ok";
+				category = "direct";
+				queue_size = <3072>;
+				wred = <0>;
+				codel = <1>;
+			};
+
+			gpon {
+				status = "ok";
+				category = "gpon";
+				queue_size = <8192>;
+				wred = <0>;
+				codel = <1>;
+			};
+
+			docsis {
+				status = "disabled";
+				category = "docsis";
+				queue_size = <1024>;
+				wred = <0>;
+				codel = <0>;
+			};
+
+			vuni {
+				status = "ok";
+				category = "vuni";
+				queue_size = <8192>;
+				wred = <0>;
+				codel = <0>;
+			};
+		};
+	};
+};
+
+&soc {
+	epu: epu@e0180000 {
+		compatible = "mxl,lgm-epu", "syscon";
+		reg = <0xe0180000 0x2000>, <0xe0100000 0x26000>;
+		reg-names = "epu_aon", "epu_gen";
+		mxl,top-syscon = <&chiptop>;
+	};
+
+	adp: adp {
+		compatible = "intel,adp_reset";
+		intel,top-syscon = <&chiptop>;
+		intel,epu-syscon = <&epu>;
+	};
+
+	dma2tx: dma@e7000000 {
+		compatible = "intel,lgm-dma2tx";
+		reg = <0xe7000000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_IDMAT2>;
+		resets = <&rcu0 0x70 3>;
+		#dma-cells = <1>;
+		intel,dma-poll-cnt = <2>;
+		mxl,dma-rs-pool = <0 8>, <1 8>, <2 8>, <3 8>,
+				  <4 8>, <5 8>, <6 8>, <7 8>,
+				  <8 8>, <9 8>, <10 0>, <11 0>,
+				  <12 0>, <13 0>, <14 0>, <15 0>;
+
+		ldma,channels {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dma-channels@0 {
+				reg = <0>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@1 {
+				reg = <1>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@2 {
+				reg = <2>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@3 {
+				reg = <3>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@4 {
+				reg = <4>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@5 {
+				reg = <5>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@6 {
+				reg = <6>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@7 {
+				reg = <7>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@8 {
+				reg = <8>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@9 {
+				reg = <9>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@10 {
+				reg = <10>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@11 {
+				reg = <11>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@12 {
+				reg = <12>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@13 {
+				reg = <13>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@14 {
+				reg = <14>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@15 {
+				reg = <15>;
+				chan,hdr-mode = <192 0>;
+			};
+		};
+	};
+
+	dma1rx: dma@e7200000 {
+		compatible = "intel,lgm-dma1rx";
+		reg = <0xe7200000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_IDMAR1>;
+		resets = <&rcu0 0x70 0>;
+		#dma-cells = <1>;
+		intel,dma-poll-cnt = <8>;
+		intel,dma-dburst-wr;
+	};
+
+	dma1tx: dma@e7300000 {
+		compatible = "intel,lgm-dma1tx";
+		reg = <0xe7300000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_IDMAT1>;
+		resets = <&rcu0 0x70 2>;
+		#dma-cells = <1>;
+		intel,dma-poll-cnt = <2>;
+		mxl,dma-rs-pool = <0 8>, <1 8>, <2 8>, <3 8>,
+				  <4 8>, <5 8>, <6 8>, <7 8>,
+				  <8 8>, <9 8>, <10 0>, <11 0>,
+				  <12 0>, <13 0>, <14 0>, <15 0>;
+
+		ldma,channels {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dma-channels@0 {
+				reg = <0>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@1 {
+				reg = <1>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@2 {
+				reg = <2>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@3 {
+				reg = <3>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@4 {
+				reg = <4>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@5 {
+				reg = <5>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@6 {
+				reg = <6>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@7 {
+				reg = <7>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@8 {
+				reg = <8>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@9 {
+				reg = <9>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@10 {
+				reg = <10>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@11 {
+				reg = <11>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@12 {
+				reg = <12>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@13 {
+				reg = <13>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@14 {
+				reg = <14>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@15 {
+				reg = <15>;
+				chan,hdr-mode = <192 0>;
+			};
+		};
+	};
+
+	dma0tx: dma@e7700000 {
+		compatible = "intel,lgm-dma0tx";
+		reg = <0xe7700000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_IDMAT0>;
+		resets = <&rcu0 0x70 1>;
+		#dma-cells = <1>;
+		intel,dma-poll-cnt = <2>;
+		intel,dma-byte-en;
+		mxl,dma-rs-pool = <0 8>, <1 8>, <2 8>, <3 8>,
+				  <4 8>, <5 8>, <6 8>, <7 8>,
+				  <8 8>, <9 8>, <10 0>, <11 8>,
+				  <12 0>, <13 0>, <14 0>, <15 0>;
+
+		ldma,channels {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dma-channels@0 {
+				reg = <0>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@1 {
+				reg = <1>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@2 {
+				reg = <2>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@3 {
+				reg = <3>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@4 {
+				reg = <4>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@5 {
+				reg = <5>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@6 {
+				reg = <6>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@7 {
+				reg = <7>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@8 {
+				reg = <8>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@9 {
+				reg = <9>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@10 {
+				reg = <10>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@11 {
+				reg = <11>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@12 {
+				reg = <12>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@13 {
+				reg = <13>;
+				chan,hdr-mode = <192 1>;
+			};
+
+			dma-channels@14 {
+				reg = <14>;
+				chan,hdr-mode = <192 0>;
+			};
+
+			dma-channels@15 {
+				reg = <15>;
+				chan,hdr-mode = <192 0>;
+			};
+		};
+	};
+
+	dma3: dma@ec800000 {
+		compatible = "intel,lgm-dma3";
+		reg = <0xec800000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_DMA3>;
+		resets = <&rcu0 0x10 9>;
+		#dma-cells = <1>;
+		dma-coherent;
+		intel,dma-poll-cnt = <4>;
+		intel,dma-byte-en;
+		intel,dma-dburst-wr;
+
+		ldma,channels {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dma-channels@0 {
+				reg = <0>;
+				chan,hw-desc = <0x600 2>;
+			};
+
+			dma-channels@1 {
+				reg = <1>;
+				chan,hw-desc = <0x620 2>;
+			};
+
+			dma-channels@2 {
+				reg = <2>;
+				chan,hw-desc = <0x700 2>;
+			};
+
+			dma-channels@3 {
+				reg = <3>;
+				chan,hw-desc = <0x720 2>;
+			};
+
+			dma-channels@4 {
+				reg = <4>;
+				chan,hw-desc = <0x800 2>;
+			};
+
+			dma-channels@5 {
+				reg = <5>;
+				chan,hw-desc = <0x820 2>;
+			};
+
+			dma-channels@6 {
+				reg = <6>;
+				chan,hw-desc = <0x900 2>;
+			};
+
+			dma-channels@7 {
+				reg = <7>;
+				chan,hw-desc = <0x920 2>;
+			};
+
+			dma-channels@8 {
+				reg = <8>;
+				chan,hw-desc = <0xa00 2>;
+			};
+
+			dma-channels@9 {
+				reg = <9>;
+				chan,hw-desc = <0xa20 2>;
+			};
+
+			dma-channels@10 {
+				reg = <10>;
+				chan,hw-desc = <0xb00 2>;
+			};
+
+			dma-channels@11 {
+				reg = <11>;
+				chan,hw-desc = <0xb20 2>;
+			};
+
+			dma-channels@12 {
+				reg = <12>;
+				chan,hw-desc = <0xc00 2>;
+			};
+
+			dma-channels@13 {
+				reg = <13>;
+				chan,hw-desc = <0xc20 2>;
+			};
+
+			dma-channels@14 {
+				reg = <14>;
+				chan,hw-desc = <0xd00 2>;
+			};
+
+			dma-channels@15 {
+				reg = <15>;
+				chan,hw-desc = <0xd20 2>;
+			};
+		};
+	};
+
+	toe_dma30: dma@ec900000 {
+		compatible = "intel,lgm-toe-dma30";
+		reg = <0xec900000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_TOE>;
+		#dma-cells = <3>;
+		intel,dma-poll-cnt = <4>;
+		intel,dma-byte-en;
+		intel,dma-dburst-wr;
+
+		ldma,channels {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dma-channels@4 {
+				reg = <4>;
+				chan,hw-desc = <0xecb40600 2>;
+			};
+
+			dma-channels@5 {
+				reg = <5>;
+				chan,hw-desc = <0xecb40620 2>;
+			};
+
+			dma-channels@8 {
+				reg = <8>;
+				chan,hw-desc = <0xecb41000 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@9 {
+				reg = <9>;
+				chan,hw-desc = <0xecb41100 2>;
+			};
+
+			dma-channels@10 {
+				reg = <10>;
+				chan,hw-desc = <0xecb41200 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@11 {
+				reg = <11>;
+				chan,hw-desc = <0xecb41300 2>;
+			};
+
+			dma-channels@6 {
+				reg = <6>;
+				chan,hw-desc = <0xecb40800 2>;
+			};
+
+			dma-channels@7 {
+				reg = <7>;
+				chan,hw-desc = <0xecb40820 2>;
+			};
+
+			dma-channels@18 {
+				reg = <18>;
+				chan,hw-desc = <0xecb41400 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@19 {
+				reg = <19>;
+				chan,hw-desc = <0xecb41500 2>;
+			};
+
+			dma-channels@20 {
+				reg = <20>;
+				chan,hw-desc = <0xecb41600 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@21 {
+				reg = <21>;
+				chan,hw-desc = <0xecb41700 2>;
+			};
+
+			dma-channels@14 {
+				reg = <14>;
+				chan,hw-desc = <0xecb40a00 2>;
+			};
+
+			dma-channels@15 {
+				reg = <15>;
+				chan,hw-desc = <0xecb40a20 2>;
+			};
+
+			dma-channels@28 {
+				reg = <28>;
+				chan,hw-desc = <0xecb41800 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@29 {
+				reg = <29>;
+				chan,hw-desc = <0xecb41900 2>;
+			};
+
+			dma-channels@30 {
+				reg = <30>;
+				chan,hw-desc = <0xecb41a00 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@31 {
+				reg = <31>;
+				chan,hw-desc = <0xecb41b00 2>;
+			};
+
+			dma-channels@16 {
+				reg = <16>;
+				chan,hw-desc = <0xecb40c00 2>;
+			};
+
+			dma-channels@17 {
+				reg = <17>;
+				chan,hw-desc = <0xecb40c20 2>;
+			};
+
+			dma-channels@22 {
+				reg = <22>;
+				chan,hw-desc = <0xecb41c00 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@23 {
+				reg = <23>;
+				chan,hw-desc = <0xecb41d00 2>;
+			};
+
+			dma-channels@24 {
+				reg = <24>;
+				chan,hw-desc = <0xecb41e00 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@25 {
+				reg = <25>;
+				chan,hw-desc = <0xecb41f00 2>;
+			};
+		};
+	};
+
+	toe_dma31: dma@eca00000 {
+		compatible = "intel,lgm-toe-dma31";
+		reg = <0xeca00000 0x1000>;
+		clocks = <&cgu0 LGM_GCLK_TOE>;
+		#dma-cells = <3>;
+		intel,dma-poll-cnt = <4>;
+		intel,dma-byte-en;
+		intel,dma-dburst-wr;
+
+		ldma,channels {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dma-channels@4 {
+				reg = <4>;
+				chan,hw-desc = <0xecb40700 2>;
+			};
+
+			dma-channels@5 {
+				reg = <5>;
+				chan,hw-desc = <0xecb40720 2>;
+			};
+
+			dma-channels@8 {
+				reg = <8>;
+				chan,hw-desc = <0xecb42000 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@9 {
+				reg = <9>;
+				chan,hw-desc = <0xecb42100 2>;
+			};
+
+			dma-channels@10 {
+				reg = <10>;
+				chan,hw-desc = <0xecb42200 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@11 {
+				reg = <11>;
+				chan,hw-desc = <0xecb42300 2>;
+			};
+
+			dma-channels@6 {
+				reg = <6>;
+				chan,hw-desc = <0xecb40900 2>;
+			};
+
+			dma-channels@7 {
+				reg = <7>;
+				chan,hw-desc = <0xecb40920 2>;
+			};
+
+			dma-channels@18 {
+				reg = <18>;
+				chan,hw-desc = <0xecb42400 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@19 {
+				reg = <19>;
+				chan,hw-desc = <0xecb42500 2>;
+			};
+
+			dma-channels@20 {
+				reg = <20>;
+				chan,hw-desc = <0xecb42600 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@21 {
+				reg = <21>;
+				chan,hw-desc = <0xecb42700 2>;
+			};
+
+			dma-channels@14 {
+				reg = <14>;
+				chan,hw-desc = <0xecb40b00 2>;
+			};
+
+			dma-channels@15 {
+				reg = <15>;
+				chan,hw-desc = <0xecb40b20 2>;
+			};
+
+			dma-channels@28 {
+				reg = <28>;
+				chan,hw-desc = <0xecb42800 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@29 {
+				reg = <29>;
+				chan,hw-desc = <0xecb42900 2>;
+			};
+
+			dma-channels@30 {
+				reg = <30>;
+				chan,hw-desc = <0xecb42a00 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@31 {
+				reg = <31>;
+				chan,hw-desc = <0xecb42b00 2>;
+			};
+
+			dma-channels@16 {
+				reg = <16>;
+				chan,hw-desc = <0xecb40d00 2>;
+			};
+
+			dma-channels@17 {
+				reg = <17>;
+				chan,hw-desc = <0xecb40d20 2>;
+			};
+
+			dma-channels@22 {
+				reg = <22>;
+				chan,hw-desc = <0xecb42c00 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@23 {
+				reg = <23>;
+				chan,hw-desc = <0xecb42d00 2>;
+			};
+
+			dma-channels@24 {
+				reg = <24>;
+				chan,hw-desc = <0xecb42e00 1>;
+				chan,desc-rx-nonpost;
+			};
+
+			dma-channels@25 {
+				reg = <25>;
+				chan,hw-desc = <0xecb42f00 2>;
+			};
+		};
+	};
+
+	mcpy: mcpy@ed700000 {
+		compatible = "intel,lgm-mcpy";
+		reg = <0xed700000 0x10000>;
+		clocks = <&cgu0 LGM_CLK_NGI>;
+		clock-names = "freq";
+		interrupt-parent = <&soc_msi>;
+		interrupts = <36>, <37>, <38>, <39>,
+			     <40>, <41>, <42>, <43>;
+		dmas = <&dma3 0>, <&dma3 1>, <&dma3 2>, <&dma3 3>,
+		       <&dma3 4>, <&dma3 5>, <&dma3 6>, <&dma3 7>,
+		       <&dma3 8>, <&dma3 9>, <&dma3 10>, <&dma3 11>,
+		       <&dma3 12>, <&dma3 13>, <&dma3 14>, <&dma3 15>;
+		dma-names = "p0rx", "p0tx", "p1rx", "p1tx",
+			    "p2rx", "p2tx", "p3rx", "p3tx",
+			    "p4rx", "p4tx", "p5rx", "p5tx",
+			    "p6rx", "p6tx", "p7rx", "p7tx";
+		intel,mcpy-portnum = <8>;
+		intel,mcpy-maxchksz = <3>;
+	};
+
+	sram: sram@ecd00000 {
+		compatible = "mmio-sram";
+		reg = <0xecd00000 0x80000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0xecd00000 0x80000>;
+
+		cqm_sram: cqm_sram {
+			reg = <0x0 0x28000>;
+			pool;
+		};
+
+		toe_sram: toe_sram {
+			reg = <0x28000 0x58000>;
+			pool;
+		};
+	};
+
+	toe: toe@ecb00000 {
+		compatible = "mxl,lgm-toe";
+		reg = <0xecb00000 0x30e4>,
+		      <0xecb2d000 0x3000>,
+		      <0xecb80000 0x18500>;
+		reg-names = "regs", "ocflags", "lro_dma";
+		interrupts-extended = <&soc_msi 0>, <&soc_msi 1>, <&soc_msi 2>, <&soc_msi 3>,
+				      <&soc_msi 4>, <&soc_msi 5>, <&soc_msi 6>, <&soc_msi 7>,
+				      <&soc_msi 8>, <&soc_msi 9>, <&soc_msi 10>, <&soc_msi 11>,
+				      <&soc_msi 12>, <&soc_msi 13>, <&soc_msi 14>, <&soc_msi 15>,
+				      <&soc_msi 16>, <&soc_msi 17>, <&soc_msi 18>, <&soc_msi 19>,
+				      <&soc_msi 20>, <&soc_msi 21>, <&soc_msi 22>, <&soc_msi 23>,
+				      <&soc_msi 24>, <&soc_msi 25>, <&soc_msi 26>, <&soc_msi 27>,
+				      <&soc_msi 28>, <&soc_msi 29>, <&soc_msi 30>, <&soc_msi 31>,
+				      <&soc_msi 32>, <&soc_msi 33>, <&soc_msi 34>, <&soc_msi 35>,
+				      <&ioapic1 81 1>, <&ioapic1 159 1>,
+				      <&ioapic1 214 1>, <&ioapic1 215 1>;
+		interrupt-names = "tso0", "tso1", "tso2", "tso3",
+				  "lro0", "lro1", "lro2", "lro3",
+				  "lro4", "lro5", "lro6", "lro7",
+				  "lro8", "lro9", "lro10", "lro11",
+				  "lro12", "lro13", "lro14", "lro15",
+				  "lro16", "lro17", "lro18", "lro19",
+				  "lro20", "lro21", "lro22", "lro23",
+				  "lro24", "lro25", "lro26", "lro27",
+				  "lro28", "lro29", "lro30", "lro31",
+				  "tso_int", "lro_sc", "lro_err", "lro_exp";
+		clocks = <&cgu0 LGM_GCLK_TOE>;
+		clock-names = "g_toe";
+		resets = <&rcu0 0x10 8>;
+		reset-names = "toe";
+		mxl,sram-pool = <&toe_sram>;
+		mxl,ddr-pool = <&rw_pool>;
+		dmas = <&toe_dma30 4 0 32>, <&toe_dma30 5 0 32>, <&toe_dma30 8 0 32>,
+		       <&toe_dma30 9 0 32>, <&toe_dma30 10 0 32>, <&toe_dma30 11 0 32>,
+		       <&toe_dma31 4 0 32>, <&toe_dma31 5 0 32>, <&toe_dma31 8 0 32>,
+		       <&toe_dma31 9 0 32>, <&toe_dma31 10 0 32>, <&toe_dma31 11 0 32>,
+		       <&toe_dma30 6 0 32>, <&toe_dma30 7 0 32>, <&toe_dma30 18 0 32>,
+		       <&toe_dma30 19 0 32>, <&toe_dma30 20 0 32>, <&toe_dma30 21 0 32>,
+		       <&toe_dma31 6 0 32>, <&toe_dma31 7 0 32>, <&toe_dma31 18 0 32>,
+		       <&toe_dma31 19 0 32>, <&toe_dma31 20 0 32>, <&toe_dma31 21 0 32>,
+		       <&toe_dma30 14 0 32>, <&toe_dma30 15 0 32>, <&toe_dma30 28 0 32>,
+		       <&toe_dma30 29 0 32>, <&toe_dma30 30 0 32>, <&toe_dma30 31 0 32>,
+		       <&toe_dma31 14 0 32>, <&toe_dma31 15 0 32>, <&toe_dma31 28 0 32>,
+		       <&toe_dma31 29 0 32>, <&toe_dma31 30 0 32>, <&toe_dma31 31 0 32>,
+		       <&toe_dma30 16 0 32>, <&toe_dma30 17 0 32>, <&toe_dma30 22 0 32>,
+		       <&toe_dma30 23 0 32>, <&toe_dma30 24 0 32>, <&toe_dma30 25 0 32>,
+		       <&toe_dma31 16 0 32>, <&toe_dma31 17 0 32>, <&toe_dma31 22 0 32>,
+		       <&toe_dma31 23 0 32>, <&toe_dma31 24 0 32>, <&toe_dma31 25 0 32>;
+		dma-names = "p0c0", "p0c1", "p0c2", "p0c3", "p0c4", "p0c5",
+			    "p0c6", "p0c7", "p0c8", "p0c9", "p0c10", "p0c11",
+			    "p1c0", "p1c1", "p1c2", "p1c3", "p1c4", "p1c5",
+			    "p1c6", "p1c7", "p1c8", "p1c9", "p1c10", "p1c11",
+			    "p2c0", "p2c1", "p2c2", "p2c3", "p2c4", "p2c5",
+			    "p2c6", "p2c7", "p2c8", "p2c9", "p2c10", "p2c11",
+			    "p3c0", "p3c1", "p3c2", "p3c3", "p3c4", "p3c5",
+			    "p3c6", "p3c7", "p3c8", "p3c9", "p3c10", "p3c11";
+		buff-size = <&buffer_pool_size>;
+	};
+
+	buffer_pool_size: bm_buffer_pool_size {
+		mxl,bm-buff-pool-size = <0x100 0x200 0x800 0x2500 0x10000>;
+	};
+
+	lpid_config: lpid_configuration {
+		mxl,port-mode = <LPID_PORT_MODE1>;
+		mxl,wan-mode = <LPID_WAN_ETH>;
+		mxl,lpid-epg-map = <2 75 0 0>,
+				   <3 35 2 8>,
+				   <4 51 1 8>,
+				   <5 36 2 9>,
+				   <6 37 2 10>,
+				   <7 52 1 9>,
+				   <8 53 1 10>,
+				   <9 38 2 11>,
+				   <10 54 1 11>;
+	};
+
+	voice_c55_mem {
+		#address-cells = <2>;
+		#size-cells = <1>;
+
+		voice_c55_ddr: voice_c55_ddr@c00c00000 {
+			reg = <0xc 0xc00000 0x200000>,
+			      <0xc 0xe00000 0x200000>;
+		};
+	};
+
+	cqm_lgm: cqm_lgm@e6000000 {
+		compatible = "mxl,lgm-cqm";
+		reg = <0xe6000000 0x100000>,
+		      <0xe6400000 0x1000>,
+		      <0xe6440000 0x800>,
+		      <0xe6610000 0x10000>,
+		      <0xe6620000 0x2000>,
+		      <0xe6622000 0x2000>,
+		      <0xe6660000 0x10000>,
+		      <0xe6680000 0x20000>,
+		      <0xe66c0000 0x40000>,
+		      <0xe6700000 0x100000>,
+		      <0xe6800000 0x100000>,
+		      <0xe6b00000 0x1000>,
+		      <0xe6c00000 0x100000>;
+		interrupt-parent = <&soc_msi>;
+		interrupts = <54>, <55>, <56>, <57>,
+			     <58>, <59>, <60>, <61>;
+		interrupt-names = "cqm0", "cqm1", "cqm2", "cqm3",
+				  "cqm4", "cqm5", "cqm6", "cqm7";
+		clocks = <&cgu0 LGM_CLK_CQEM>, <&cgu0 LGM_GCLK_CQEM>;
+		clock-names = "freq", "cbm";
+		resets = <&rcu0 0x70 11>;
+		reset-names = "cqm";
+		mxl,syscon = <&chiptop>;
+		mxl,bm-buff-size = <&buffer_pool_size>;
+		mxl,lpid_config = <&lpid_config>;
+		mxl,c55_ddr_mem = <&voice_c55_ddr>;
+		mxl,sram-pool = <&cqm_sram>;
+		cpupool = <&cpu_pool>;
+		syspool = <&sys_pool>;
+		rwpool = <&rw_pool>;
+		dmas = <&dma1tx 0>, <&dma1tx 1>, <&dma1tx 2>, <&dma1tx 3>,
+		       <&dma1tx 4>, <&dma1tx 5>, <&dma1tx 6>, <&dma1tx 7>,
+		       <&dma1tx 8>, <&dma1tx 9>, <&dma1tx 10>, <&dma1tx 11>,
+		       <&dma1tx 12>, <&dma1tx 13>, <&dma1tx 14>, <&dma1tx 15>,
+		       <&dma1rx 0>, <&dma1rx 1>, <&dma1rx 2>, <&dma1rx 3>,
+		       <&dma1rx 4>, <&dma1rx 5>, <&dma1rx 6>, <&dma1rx 7>,
+		       <&dma1rx 8>, <&dma1rx 9>,
+		       <&dma2tx 0>, <&dma2tx 1>, <&dma2tx 2>, <&dma2tx 3>,
+		       <&dma2tx 4>, <&dma2tx 5>, <&dma2tx 6>, <&dma2tx 7>,
+		       <&dma2tx 8>, <&dma2tx 9>, <&dma2tx 10>, <&dma2tx 11>,
+		       <&dma2tx 12>, <&dma2tx 13>, <&dma2tx 14>, <&dma2tx 15>,
+		       <&dma0tx 0>, <&dma0tx 1>, <&dma0tx 2>, <&dma0tx 3>,
+		       <&dma0tx 4>, <&dma0tx 5>, <&dma0tx 6>, <&dma0tx 7>,
+		       <&dma0tx 8>, <&dma0tx 9>, <&dma0tx 10>, <&dma0tx 11>,
+		       <&dma0tx 12>, <&dma0tx 13>, <&dma0tx 14>, <&dma0tx 15>;
+		dma-names = "DMA1TXC0", "DMA1TXC1", "DMA1TXC2", "DMA1TXC3",
+			    "DMA1TXC4", "DMA1TXC5", "DMA1TXC6", "DMA1TXC7",
+			    "DMA1TXC8", "DMA1TXC9", "DMA1TXC10", "DMA1TXC11",
+			    "DMA1TXC12", "DMA1TXC13", "DMA1TXC14", "DMA1TXC15",
+			    "DMA1RXC0", "DMA1RXC1", "DMA1RXC2", "DMA1RXC3",
+			    "DMA1RXC4", "DMA1RXC5", "DMA1RXC6", "DMA1RXC7",
+			    "DMA1RXC8", "DMA1RXC9",
+			    "DMA2TXC0", "DMA2TXC1", "DMA2TXC2", "DMA2TXC3",
+			    "DMA2TXC4", "DMA2TXC5", "DMA2TXC6", "DMA2TXC7",
+			    "DMA2TXC8", "DMA2TXC9", "DMA2TXC10", "DMA2TXC11",
+			    "DMA2TXC12", "DMA2TXC13", "DMA2TXC14", "DMA2TXC15",
+			    "DMA0TXC0", "DMA0TXC1", "DMA0TXC2", "DMA0TXC3",
+			    "DMA0TXC4", "DMA0TXC5", "DMA0TXC6", "DMA0TXC7",
+			    "DMA0TXC8", "DMA0TXC9", "DMA0TXC10", "DMA0TXC11",
+			    "DMA0TXC12", "DMA0TXC13", "DMA0TXC14", "DMA0TXC15";
+	};
+
+	gsw: gswitch@e7100000 {
+		compatible = "intel,gswdev";
+		reg = <0xe7100000 0x100000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		intel,gsw-devid = <0>;
+		resets = <&rcu0 0x70 8>;
+		reset-names = "gswip";
+		clocks = <&cgu0 LGM_CLK_SW>, <&cgu0 LGM_GCLK_GSWIPO>;
+		clock-names = "freq", "gate";
+		intel,aux0-trigger = <INTEL_GSWSS_AUX_TRIG_PONPPS>;
+		intel,aux1-trigger = <INTEL_GSWSS_AUX_TRIG_PONPPS>;
+		intel,ref-time = <INTEL_GSWSS_REFTIME_XGMAC2>;
+
+		gsw_mac0: gsw_mac@0 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <0>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <2>;
+			rxfifo_err_thresh = <0>;
+
+			mac0_mdio: mdio {
+				#address-cells = <1>;
+				#size-cells = <0>;
+				mdc-clkdiv = <18>;
+			};
+		};
+
+		gsw_mac1: gsw_mac@1 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <3>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_mac2: gsw_mac@2 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <4>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_mac3: gsw_mac@3 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			usxgmii;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <5>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_mac4: gsw_mac@4 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			usxgmii;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <6>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_mac5: gsw_mac@5 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			usxgmii;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <7>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_mac6: gsw_mac@6 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			usxgmii;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <8>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_mac7: gsw_mac@7 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <9>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_mac8: gsw_mac@8 {
+			compatible = "intel,gsw_mac";
+			num_resources = <2>;
+			reg = <0xe7140000 0x2000>,
+			      <0xe7142000 0x3000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <66 1>;
+			speed = <10000>;
+			clocks = <&cgu0 LGM_CLK_PTP>;
+			clock-names = "ptp_clk";
+			ext-ref-time = <1>;
+			ts-ig-corr = <(-190)>;
+			ts-eg-corr = <11>;
+			mac_idx = <10>;
+			rxfifo_err_thresh = <0>;
+		};
+
+		gsw_core: gsw_core@9 {
+			compatible = "intel,gsw_core";
+			num_resources = <1>;
+			reg = <0xe7150000 0x4000>;
+			interrupt-parent = <&ioapic1>;
+			interrupts = <101 1>;
+			gsw_mode = <0>;
+			mxl,lpid_config = <&lpid_config>;
+			intel,gsw-devid = <0>;
+		};
+	};
+
+	p34x: p34x@0 {
+		compatible = "intel,p34x";
+		mdio = <&mac0_mdio>;
+		interrupt-parent = <&gpio3>;
+		interrupts = <3 8>;
+		clocks = <&cgu0 LGM_CLK_CML>;
+		phyaddr = <0>;
+		smdio = <0x1f>;
+		rateadaptation = <0>;
+		#thermal-sensor-cells = <0>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		lan_xpcs: xpcs@5 {
+			compatible = "mxl,lgm-xpcs";
+			reg = <0xe7600000 0x400>;
+			id = <5>;
+			clocks = <&cgu0 LGM_CLK_SERDES>, <&cgu0 LGM_GCLK_XPCS5>;
+			clock-names = "serdes", "gate";
+			interrupt-parent = <&ioapic1>;
+			interrupts = <60 1>;
+			lineclk,syscon = <&chiptop>;
+			lineclk,offset = <0x120>;
+			lineclk,bit = <16>;
+			resets = <&rcu0 0x70 17>,
+				 <&rcu0 0x70 16>,
+				 <&rcu0 0x70 15>;
+			xpcs-name = "lan_xpcs";
+			xpcs-mode = <7>;
+			xpcs-cl37 = <1 3 0 0 0 1 0 1>;
+			xpcs-cl73 = <0 0 0 0 0 0 0 0>;
+			status = "disabled";
+		};
+	};
+
+	eth: eth@a00000 {
+		compatible = "mxl,lgm-eth";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#cooling-cells = <2>;
+		mxl,eth-cooling-max-state = <4>;
+		lantiq,eth-rx-csum-offload = <1>;
+		lantiq,eth-switch-mode = <0>;
+		status = "disabled";
+	};
+
+	ppv4: ppv4@f0000000 {
+		compatible = "intel,ppv4", "simple-mfd";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0xf0000000 0x4000000>;
+		num-sessions = <65536>;
+		num-syncqs = <32>;
+		frag-mode = <1>;
+		accel-mode = <0>;
+		clocks = <&cgu0 LGM_CLK_PP_HW>, <&cgu0 LGM_CLK_PP_UC>,
+			 <&cgu0 LGM_CLK_PP_FXD>, <&cgu0 LGM_CLK_PP_TBM>,
+			 <&cgu0 LGM_GCLK_PPV4>;
+		clock-names = "ppv4", "uc", "fxd", "tbm", "gate";
+		rwpool = <&rw_pool>;
+		dma_ioc_sz = <0xc8000>;
+		dma_nioc_sz = <0x1e00000>;
+
+		infra@0 {
+			compatible = "intel,ppv4-infra";
+			reg = <0x0 0x14>,
+			      <0x1000 0x204>;
+			reg-names = "reg-boot", "reg-clk";
+		};
+
+		service_log@3100000 {
+			compatible = "intel,ppv4-service-log";
+			reg = <0x3100000 0x24>,
+			      <0x3000880 0x24>,
+			      <0x3200400 0x24>;
+			reg-names = "reg-inga", "reg-ingb", "reg-qos";
+		};
+
+		parser@100000 {
+			compatible = "intel,ppv4-parser";
+			reg = <0x100000 0xe84>;
+			reg-names = "reg-config";
+			parser-profile = <0>;
+		};
+
+		rpb@10000 {
+			compatible = "intel,ppv4-rpb";
+			reg = <0x10000 0x88>,
+			      <0x18000 0x934>;
+			reg-names = "reg-drop", "reg-config";
+			profile = <0>;
+			memory-size = <0x40000>;
+			max-pending-packets = <2048>;
+		};
+
+		port_dist@4000 {
+			compatible = "intel,ppv4-port-dist";
+			reg = <0x4000 0x1524>;
+			reg-names = "reg-config";
+		};
+
+		cls@1c00000 {
+			compatible = "intel,ppv4-cls";
+			reg = <0x1c00000 0x808>,
+			      <0x1e00c00 0x80>;
+			reg-names = "reg-config", "reg-cache";
+			num-lu-threads = <16>;
+		};
+
+		chk@1800000 {
+			compatible = "intel,ppv4-chk";
+			reg = <0x1800000 0x120>,
+			      <0x1900000 0x80004>,
+			      <0x1d00000 0x80>;
+			reg-names = "reg-config", "reg-ram", "reg-cache";
+			num-hw-syncqs = <32>;
+		};
+
+		mod@2000000 {
+			compatible = "intel,ppv4-mod";
+			reg = <0x2000000 0x280>,
+			      <0x2200000 0x105000>;
+			reg-names = "reg-config", "reg-ram";
+		};
+
+		rxdma@6000 {
+			compatible = "intel,ppv4-rxdma";
+			reg = <0x6000 0x2800>,
+			      <0x30000 0x0>,
+			      <0x8000 0x0>,
+			      <0x40000 0x0>,
+			      <0xc0000 0x0>;
+			reg-names = "reg-config", "qmgr-push", "qos-query",
+				    "wred-response", "bmgr-pop-push";
+			fsqm-buff-addr = <0xf6c02500>;
+			fsqm-desc-addr = <0xf6c02400>;
+			fsqm-sram-addr = <0xecd00000>;
+			fsqm-sram-sz = <0xa0000>;
+			fsqm-max-packet-size = <10240>;
+			fsqm-buff-offset = <0>;
+			buff-size = <&buffer_pool_size>;
+		};
+
+		bm@80000 {
+			compatible = "intel,ppv4-bm";
+			reg = <0x80000 0xc00>,
+			      <0x90000 0x10000>,
+			      <0xc0000 0x8000>;
+			reg-names = "reg-config", "reg-ram", "bmgr-pop-push";
+			max-policies = <128>;
+			max-groups = <16>;
+			max-pools = <16>;
+			max-pools-in-policy = <4>;
+			pool-pop-hw-en = <1>;
+			pcu-fifo-sz = <4096>;
+		};
+
+		qos@1000000 {
+			compatible = "intel,ppv4-qos";
+			reg = <0x1020000 0x5000>,
+			      <0x1040000 0x8100>,
+			      <0x1051000 0x80>,
+			      <0x1050000 0x1000>,
+			      <0xc0000 0x0>;
+			reg-names = "reg-wred", "reg-uc", "reg-misc-uc",
+				    "reg-mbx-to-uc", "reg-bm-base";
+			max-ports = <256>;
+			max-queues = <512>;
+			enhanced-wsp = <1>;
+			wred-prioritize-pop = <0>;
+			wred-total-resources = <0x30000>;
+			wred-p-const = <512>;
+			wred-max-q-size = <100000>;
+			num-reserved-ports = <256>;
+			num-reserved-queues = <64>;
+			fw-sec-data-stack-dccm = <1>;
+			fw-sec-data-stack-dccm-offset = <0>;
+			fw-sec-data-stack-dccm-max-sz = <0x2000>;
+			mxl,cert-mode = <0>;
+		};
+
+		eg_uc@400000 {
+			compatible = "intel,ppv4-egr-uc";
+			reg = <0x400000 0x400000>,
+			      <0xc0000 0x0>,
+			      <0x30000 0x0>,
+			      <0x8000 0x0>,
+			      <0x700000 0x0>,
+			      <0x1060000 0x0>,
+			      <0x1800000 0x0>,
+			      <0x1d00000 0x0>,
+			      <0x6000 0x0>,
+			      <0x1c00000 0x0>,
+			      <0x1020000 0x0>,
+			      <0x1051000 0x0>;
+			reg-names = "reg-config", "bm-base-addr",
+				    "qm-base-addr", "wred-base-addr",
+				    "client-base-addr", "txm-cred-base-addr",
+				    "chk-base-addr", "chk-cnt-cache-base-addr",
+				    "rxdma-base-addr", "cls-base-addr",
+				    "wred-cfg-base-addr", "qos-misc-base-addr";
+			max-cpu = <4>;
+			profiles = <1 2 3 4>;
+		};
+
+		in_uc@800000 {
+			compatible = "intel,ppv4-ing-uc";
+			reg = <0x800000 0x400000>;
+			reg-names = "reg-config";
+			max-cpu = <4>;
+			profiles = <0 0 0 1>;
+		};
+	};
+
+	noc_pool: noc_pool {
+		compatible = "mxl,lgm-gen-pool";
+
+		icc_pool: icc_pool {
+		};
+
+		rw_pool: rw_pool {
+		};
+
+		cpu_pool: cpu_pool {
+		};
+
+		sys_pool: sys_pool {
+		};
+
+		ro_pool: ro_pool {
+		};
+	};
+
+	noc_fw_dl: noc_fw_dl {
+		compatible = "mxl,lgm-noc-fw-dl";
+		pool = <&ro_pool>;
+	};
+
+	umt: umt@e6410000 {
+		compatible = "mxl,lgm-umt";
+		reg = <0xe6410000 0x10000>;
+		clocks = <&cgu0 LGM_CLK_CQEM>;
+		clock-names = "freq";
+	};
+
+	sram@e7b00000 {
+		compatible = "mmio-sram";
+		reg = <0xe7b00000 0x4000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0xe7b00000 0x4000>;
+
+		vpn_sram: vpn_sram@0 {
+			reg = <0x0 0x4000>;
+			pool;
+		};
+	};
+
+	vpn: vpn {
+		compatible = "mxl,lgm-vpn-b";
+		interrupt-parent = <&ioapic1>;
+		interrupts = <95 1>;
+		clocks = <&cgu0 LGM_GCLK_ARCEM4>, <&cgu0 LGM_GCLK_EIP197>;
+		clock-names = "arcem", "eip197";
+		resets = <&rcu0 0x70 12>;
+		reset-names = "arcem";
+		mxl,sram = <&vpn_sram>;
+		mxl,syscon = <&chiptop>;
+		umt-period-us = <14>;
+		dma-coherent;
+		status = "disabled";
+	};
+
+	wan_xpcs_phy: phy@e7840000 {
+		compatible = "mxl,lgm-wanxpcsphy";
+		reg = <0xe7840000 0x1000>,
+		      <0xe7800000 0x10000>,
+		      <0xe7843000 0x1000>;
+		reg-names = "pon_shell", "cr", "app";
+		#phy-cells = <0>;
+		resets = <&rcu0 0x70 9>;
+		reset-names = "pon";
+		clocks = <&cgu0 LGM_CLK_SERDES>;
+		status = "disabled";
+	};
+
+	wan_xpcs: xpcs@e7842000 {
+		compatible = "mxl,lgm-xpcs";
+		reg = <0xe7842000 0x400>;
+		interrupt-parent = <&ioapic1>;
+		interrupts = <59 1>;
+		xpcs-name = "wan_xpcs";
+		xpcs-mode = <6>;
+		xpcs-cl37 = <3 3 3 0 0 1 0 1>;
+		xpcs-cl73 = <0 0 0 0 0 0 0 0>;
+		phys = <&wan_xpcs_phy>;
+		phy-names = "phy";
+		wan_wa = <1>;
+		status = "disabled";
+	};
+
+	hsiol_xpcs1: xpcs@d0b42000 {
+		compatible = "mxl,lgm-xpcs";
+		reg = <0xd0b42000 0x400>;
+		clocks = <&cgu0 LGM_GCLK_XPCS1>;
+		interrupt-parent = <&ioapic1>;
+		interrupts = <56 1>;
+		lineclk,syscon = <&hsio1>;
+		lineclk,offset = <0x134>;
+		lineclk,bit = <0>;
+		xpcs-name = "hsiol_xpcs1";
+		xpcs-mode = <6>;
+		xpcs-cl37 = <3 3 3 0 0 1 0 1>;
+		xpcs-cl73 = <0 0 0 0 0 0 0 0>;
+		mpllb = <1>;
+		phys = <&combophy0 1>;
+		phy-names = "phy";
+		slave = <1>;
+		status = "disabled";
+	};
+
+	hsiol_xpcs0: xpcs@d0a42000 {
+		compatible = "mxl,lgm-xpcs";
+		reg = <0xd0a42000 0x400>;
+		clocks = <&cgu0 LGM_GCLK_XPCS0>;
+		interrupt-parent = <&ioapic1>;
+		interrupts = <55 1>;
+		lineclk,syscon = <&hsio1>;
+		lineclk,offset = <0x130>;
+		lineclk,bit = <0>;
+		xpcs-name = "hsiol_xpcs0";
+		xpcs-mode = <6>;
+		xpcs-cl37 = <3 3 3 0 0 1 0 1>;
+		xpcs-cl73 = <0 0 0 0 0 0 0 0>;
+		mpllb = <1>;
+		phys = <&combophy0 0>;
+		phy-names = "phy";
+		pair = <&hsiol_xpcs1>;
+		status = "disabled";
+	};
+};

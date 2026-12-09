@@ -8,6 +8,7 @@ touch /etc/config/ubootenv
 board=$(board_name)
 
 case "$board" in
+mxl,mxl25641-hdk-6|\
 mxl,mxl25641-hdk-6-softpath)
 	ubootenv_add_mmc "env_a" "" "0x0" "0x80000" "0x80000"
 	ubootenv_add_mmc "env_b" "" "0x0" "0x80000" "0x80000"

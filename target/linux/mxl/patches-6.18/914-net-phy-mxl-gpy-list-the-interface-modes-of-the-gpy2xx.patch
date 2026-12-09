@@ -1,0 +1,41 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: phy: mxl-gpy: list the interface modes of the GPY2xx
+
+The PHYs of the P34x report the generic GPY2xx ID. With an SGMII or
+2500BASE-X host interface they change between these two modes with the
+speed, as the GPY21x does. The GPY2xx entry does not list the modes in
+possible_interfaces, so phylink validates the link modes against the
+mode of the device tree alone, and a port with phy-mode "sgmii" does
+not advertise 2500BASE-T.
+
+List both modes for the GPY2xx if the host interface is one of them.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/phy/mxl-gpy.c
++++ b/drivers/net/phy/mxl-gpy.c
+@@ -350,6 +350,15 @@ static int gpy21x_config_init(struct phy
+ 	return gpy_config_init(phydev);
+ }
+ 
++static int gpy2xx_config_init(struct phy_device *phydev)
++{
++	if (phydev->interface != PHY_INTERFACE_MODE_SGMII &&
++	    phydev->interface != PHY_INTERFACE_MODE_2500BASEX)
++		return gpy_config_init(phydev);
++
++	return gpy21x_config_init(phydev);
++}
++
+ static int gpy_probe(struct phy_device *phydev)
+ {
+ 	struct device *dev = &phydev->mdio.dev;
+@@ -1106,7 +1115,7 @@ static struct phy_driver gpy_drivers[] =
+ 		PHY_ID_MATCH_MODEL(PHY_ID_GPY2xx),
+ 		.name		= "Maxlinear Ethernet GPY2xx",
+ 		.get_features	= genphy_c45_pma_read_abilities,
+-		.config_init	= gpy_config_init,
++		.config_init	= gpy2xx_config_init,
+ 		.probe		= gpy_probe,
+ 		.inband_caps	= gpy_inband_caps,
+ 		.config_inband	= gpy_config_inband,

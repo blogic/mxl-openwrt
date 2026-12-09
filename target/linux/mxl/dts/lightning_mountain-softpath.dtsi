@@ -24,6 +24,19 @@
 };
 
 &soc {
+	epu: epu@e0180000 {
+		compatible = "mxl,lgm-epu", "syscon";
+		reg = <0xe0180000 0x2000>, <0xe0100000 0x26000>;
+		reg-names = "epu_aon", "epu_gen";
+		mxl,top-syscon = <&chiptop>;
+	};
+
+	adp: adp {
+		compatible = "intel,adp_reset";
+		intel,top-syscon = <&chiptop>;
+		intel,epu-syscon = <&epu>;
+	};
+
 	dma1rx: dma-controller@e7200000 {
 		compatible = "intel,lgm-dma1rx";
 		reg = <0xe7200000 0x1000>;

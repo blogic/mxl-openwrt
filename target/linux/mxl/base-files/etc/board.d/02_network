@@ -6,6 +6,9 @@ mxl_setup_interfaces()
 	local board="$1"
 
 	case "$board" in
+	mxl,mxl25641-hdk-6)
+		ucidef_set_interfaces_lan_wan "eth0_1 eth0_2 eth0_3 eth0_4" "eth1"
+		;;
 	mxl,mxl25641-hdk-6-softpath)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
 		;;
@@ -20,6 +23,7 @@ mxl_setup_macs()
 	local wan_mac=""
 
 	case "$board" in
+	mxl,mxl25641-hdk-6|\
 	mxl,mxl25641-hdk-6-softpath)
 		label_mac=$(mmc_get_mac_ascii env_a ethaddr)
 		[ -n "$label_mac" ] || return
@@ -28,6 +32,7 @@ mxl_setup_macs()
 	esac
 
 	case "$board" in
+	mxl,mxl25641-hdk-6|\
 	mxl,mxl25641-hdk-6-softpath)
 		wan_mac="$label_mac"
 		;;

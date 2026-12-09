@@ -118,6 +118,7 @@
 		#address-cells = <1>;
 		#size-cells = <1>;
 		ranges;
+		dma-noncoherent;
 
 		rcu0: reset-controller@e0000000 {
 			compatible = "intel,rcu-lgm";
@@ -256,6 +257,11 @@
 			clk-phase-uhs-sdr50 = <0 0xb4>;
 			clk-phase-uhs-sdr104 = <0 0xb4>;
 			status = "disabled";
+		};
+
+		chipid: chipid@ecc80000 {
+			compatible = "mxl,chipid";
+			reg = <0xecc80000 0xc0>;
 		};
 
 		emmc_phy: emmc-phy {
