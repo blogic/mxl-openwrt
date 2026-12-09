@@ -1,0 +1,65 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] PCI: intel-gw: add the bus offset of the iATU input addresses
+
+The PCIe controllers of the second HSIO block of the Lightning Mountain
+SoC see the addresses of their config and memory windows 256 MiB above
+the CPU addresses. The MaxLinear kernel adds this offset to each
+outbound iATU input address of a controller whose node has
+intel,has_bus_iatu, with the cpu_addr_fixup callback. Linux 6.18 removed
+the callback from this driver, so the config window of such a
+controller does not match and the bus behind it does not enumerate.
+
+Add the callback again for nodes with intel,has_bus_iatu, as the
+MaxLinear kernel has it. The device tree of the vendor uses PCI
+addresses equal to the CPU addresses for these controllers, and the
+MaxLinear DirectConnect datapath finds the controller of a WLAN device
+by such an address.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -73,6 +73,7 @@
+ 	PCIE_APP_IRN_INTC | PCIE_APP_IRN_INTD | \
+ 	PCIE_APP_IRN_REQ_RST | PCIE_APP_IRN_SYS_ERR_RC)
+ 
++#define BUS_IATU_OFFSET			SZ_256M
+ #define RESET_INTERVAL_MS		100
+ 
+ #define PCIE_ATU_IB_WINDOWS		8
+@@ -90,6 +91,7 @@ struct intel_pcie {
+ 	struct clk		*core_clk;
+ 	struct reset_control	*core_rst;
+ 	struct phy		*phy;
++	bool			has_bus_iatu;
+ 	char			irq_name[16];
+ 	int			id;
+ 	DECLARE_BITMAP(ib_window_map, PCIE_ATU_IB_WINDOWS);
+@@ -274,6 +276,8 @@ static int intel_pcie_get_resources(stru
+ 	if (ret)
+ 		pcie->rst_intrvl = RESET_INTERVAL_MS;
+ 
++	pcie->has_bus_iatu = device_property_read_bool(dev, "intel,has_bus_iatu");
++
+ 	pcie->app_base = devm_platform_ioremap_resource_byname(pdev, "app");
+ 	if (IS_ERR(pcie->app_base))
+ 		return PTR_ERR(pcie->app_base);
+@@ -638,7 +642,18 @@ static int intel_pcie_msi_init(struct dw
+ 	return 0;
+ }
+ 
++static u64 intel_pcie_cpu_addr(struct dw_pcie *pci, u64 cpu_addr)
++{
++	struct intel_pcie *pcie = dev_get_drvdata(pci->dev);
++
++	if (pcie->has_bus_iatu)
++		return cpu_addr + BUS_IATU_OFFSET;
++
++	return cpu_addr;
++}
++
+ static const struct dw_pcie_ops intel_pcie_ops = {
++	.cpu_addr_fixup = intel_pcie_cpu_addr,
+ 	.start_link = intel_pcie_start_link,
+ };
+ 
