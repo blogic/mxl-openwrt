@@ -19,6 +19,23 @@ endef
 
 $(eval $(call KernelPackage,dsa-tag-mxl-pmac))
 
+define KernelPackage/pcs-mxl-lgm-xpcs
+  SUBMENU:=$(NETWORK_DEVICES_MENU)
+  TITLE:=MaxLinear Lightning Mountain XPCS
+  DEPENDS:=@TARGET_mxl +kmod-phylink
+  KCONFIG:=CONFIG_PCS_MXL_LGM_XPCS
+  FILES:=$(LINUX_DIR)/drivers/net/pcs/pcs-mxl-lgm-xpcs.ko
+  AUTOLOAD:=$(call AutoProbe,pcs-mxl-lgm-xpcs)
+endef
+
+define KernelPackage/pcs-mxl-lgm-xpcs/description
+  Driver of the XPCS with the Synopsys E16 PMA of the MaxLinear
+  Lightning Mountain (LGM) SoC family. The 10G ports of the GSWIP 3.2
+  switch use it as their PCS.
+endef
+
+$(eval $(call KernelPackage,pcs-mxl-lgm-xpcs))
+
 define KernelPackage/phy-lgm-usb
   SUBMENU:=$(USB_MENU)
   TITLE:=MaxLinear Lightning Mountain USB PHY

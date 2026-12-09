@@ -1,0 +1,39 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: pcs: wire the Lightning Mountain XPCS driver into Kconfig and kbuild
+
+Hook the driver of the XPCS of the MaxLinear Lightning Mountain SoC
+family into the kernel build. The GSWIP 3.2 switch of the SoC uses it on
+its 10G ports.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/pcs/Kconfig
++++ b/drivers/net/pcs/Kconfig
+@@ -45,6 +45,19 @@ config PCS_MTK_USXGMII
+ 	  1000Base-X, 2500Base-X and Cisco SGMII are supported on the same
+ 	  differential pairs via an embedded LynxI PCS.
+ 
++config PCS_MXL_LGM_XPCS
++	tristate "MaxLinear Lightning Mountain XPCS"
++	depends on OF
++	depends on HAS_IOMEM
++	select GENERIC_PHY
++	select MFD_SYSCON
++	select PHYLINK
++	help
++	  This module provides a driver for the Synopsys XPCS with the E16
++	  PMA of the MaxLinear Lightning Mountain SoC family. The GSWIP 3.2
++	  Ethernet switch of the SoC uses it on its 10G ports. USXGMII,
++	  10GBASE-R, SGMII and 1000BASE-X are supported.
++
+ config PCS_RZN1_MIIC
+ 	tristate "Renesas RZ/N1, RZ/N2H, RZ/T2H MII converter"
+ 	depends on OF
+--- a/drivers/net/pcs/Makefile
++++ b/drivers/net/pcs/Makefile
+@@ -9,4 +9,5 @@ obj-$(CONFIG_PCS_XPCS)		+= pcs_xpcs.o
+ obj-$(CONFIG_PCS_LYNX)		+= pcs-lynx.o
+ obj-$(CONFIG_PCS_MTK_LYNXI)	+= pcs-mtk-lynxi.o
+ obj-$(CONFIG_PCS_MTK_USXGMII)	+= pcs-mtk-usxgmii.o
++obj-$(CONFIG_PCS_MXL_LGM_XPCS)	+= pcs-mxl-lgm-xpcs.o
+ obj-$(CONFIG_PCS_RZN1_MIIC)	+= pcs-rzn1-miic.o
