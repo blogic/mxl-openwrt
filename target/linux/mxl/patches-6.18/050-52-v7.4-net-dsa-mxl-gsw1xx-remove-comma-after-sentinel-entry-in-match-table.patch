@@ -1,0 +1,29 @@
+From 9a580b3496c4588cc101165311180a2ab0c42e37 Mon Sep 17 00:00:00 2001
+From: Siddharth Vadapalli <s-vadapalli@ti.com>
+Date: Fri, 4 Sep 2026 10:06:20 +0530
+Subject: [PATCH] net: dsa: mxl-gsw1xx: Remove comma after sentinel-entry in
+ match-table
+
+Since sentinel is the last entry and we do not expect further entries
+following it, remove the comma.
+
+Reviewed-by: Alexander Sverdlin <alex@sverdlin.org>
+Reviewed-by: Daniel Golle <daniel@makrotopia.org>
+Signed-off-by: Siddharth Vadapalli <s-vadapalli@ti.com>
+Link: https://patch.msgid.link/20260904043724.2955444-15-s-vadapalli@ti.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/dsa/lantiq/mxl-gsw1xx.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/dsa/lantiq/mxl-gsw1xx.c
++++ b/drivers/net/dsa/lantiq/mxl-gsw1xx.c
+@@ -918,7 +918,7 @@ static const struct of_device_id gsw1xx_
+ 	{ .compatible = "maxlinear,gsw140", .data = &gsw140_data },
+ 	{ .compatible = "maxlinear,gsw141", .data = &gsw141_data },
+ 	{ .compatible = "maxlinear,gsw145", .data = &gsw140_data },
+-	{ /* sentinel */ },
++	{ /* sentinel */ }
+ };
+ 
+ MODULE_DEVICE_TABLE(of, gsw1xx_of_match);
