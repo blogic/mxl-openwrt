@@ -16,6 +16,7 @@ define Device/mxl_mxl25641-hdk-6
 	kmod-mxl-dpl \
 	kmod-mxl-eth \
 	kmod-mxl-gwdpa-dpm \
+	kmod-mxl-iwlwav \
 	kmod-mxl-mcast-helper \
 	kmod-mxl-mib-counters \
 	kmod-mxl-p34x-fwdl \
@@ -25,6 +26,7 @@ define Device/mxl_mxl25641-hdk-6
 	kmod-mxl-qos-tc \
 	kmod-mxl-toe \
 	kmod-mxl-umt \
+	kmod-mxl-vpn \
 	kmod-phy-aquantia \
 	kmod-phy-lgm-usb \
 	kmod-phy-marvell \
@@ -35,6 +37,10 @@ define Device/mxl_mxl25641-hdk-6
 	kmod-usb-dwc3 \
 	kmod-usb-dwc3-of-simple \
 	kmod-usb3 \
+	mxl-hostap-ng \
+	mxl-iw \
+	mxl-wave-firmware \
+	mxl-wifi-scripts \
 	ppacmd \
 	rtl826x-firmware \
 	tc-tiny

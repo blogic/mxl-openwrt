@@ -75,6 +75,16 @@
 	status = "okay";
 };
 
+&combophy2 {
+	status = "okay";
+};
+
+&pcie4 {
+	ranges = <0x02000000 0 0xc4000000 0xc4000000 0 0x4000000>;
+	intel,has_bus_iatu;
+	status = "okay";
+};
+
 &linux_cma {
 	size = <0x22800000>;
 };
@@ -339,6 +349,10 @@
 &ppv4 {
 	assigned-clocks = <&cgu0 LGM_CLK_PP_HW>;
 	assigned-clock-rates = <600000000>;
+};
+
+&vpn {
+	status = "okay";
 };
 
 &gsw_mac0 {
