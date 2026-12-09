@@ -1,0 +1,28 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: ethernet: wire the MaxLinear drivers into Kconfig and kbuild
+
+Hook drivers/net/ethernet/maxlinear into the kernel build. The directory
+holds the CPU port Ethernet driver of the Lightning Mountain SoC family.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/net/ethernet/Kconfig
++++ b/drivers/net/ethernet/Kconfig
+@@ -121,6 +121,7 @@ config LANTIQ_XRX200
+ source "drivers/net/ethernet/adi/Kconfig"
+ source "drivers/net/ethernet/litex/Kconfig"
+ source "drivers/net/ethernet/marvell/Kconfig"
++source "drivers/net/ethernet/maxlinear/Kconfig"
+ source "drivers/net/ethernet/mediatek/Kconfig"
+ source "drivers/net/ethernet/mellanox/Kconfig"
+ source "drivers/net/ethernet/meta/Kconfig"
+--- a/drivers/net/ethernet/Makefile
++++ b/drivers/net/ethernet/Makefile
+@@ -58,6 +58,7 @@ obj-$(CONFIG_LANTIQ_ETOP) += lantiq_etop
+ obj-$(CONFIG_LANTIQ_XRX200) += lantiq_xrx200.o
+ obj-$(CONFIG_NET_VENDOR_LITEX) += litex/
+ obj-$(CONFIG_NET_VENDOR_MARVELL) += marvell/
++obj-$(CONFIG_NET_VENDOR_MAXLINEAR) += maxlinear/
+ obj-$(CONFIG_NET_VENDOR_MEDIATEK) += mediatek/
+ obj-$(CONFIG_NET_VENDOR_MELLANOX) += mellanox/
+ obj-$(CONFIG_NET_VENDOR_META) += meta/
