@@ -1,0 +1,75 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] AP: remove the causes of five compiler warnings in the MxL code
+
+The MxL code gives five warnings with -Wall:
+
+- mxl_hostapd_ctrl_iface_acs_bgscan() and
+  mxl_hostapd_cli_cmd_get_zwdfs_antenna() pass an argument to
+  sprintf_s() that the format string does not use
+  (-Wformat-extra-args).
+- mxl_dfs_get_channel_dynamic_failsafe() declares mxl_conf and does not
+  use it (-Wunused-variable).
+- mxl_ml_wpa_auth_kdes_len() and mxl_ml_wpa_auth_kdes() define the label
+  group_kdes, and the only goto is inside CONFIG_WIFI_CERTIFICATION
+  (-Wunused-label).
+
+Remove the two arguments and the variable, and put the labels under
+the same condition as the goto statements. The behaviour of the code
+does not change.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/hostapd/mxl_hostapd_cli.c
++++ b/hostapd/mxl_hostapd_cli.c
+@@ -173,7 +173,7 @@ int mxl_hostapd_cli_cmd_get_zwdfs_antenn
+ 	char cmd[32];
+ 	int res;
+ 
+-	res = sprintf_s(cmd, sizeof(cmd), "GET_ZWDFS_ANT", argv[0]);
++	res = sprintf_s(cmd, sizeof(cmd), "GET_ZWDFS_ANT");
+ 	if (res <= 0) {
+ 		printf("%s: sprintf_s error %d", __func__, res);
+ 		return -1;
+--- a/src/ap/mxl_dfs_common.c
++++ b/src/ap/mxl_dfs_common.c
+@@ -177,7 +177,6 @@ mxl_dfs_get_channel_dynamic_failsafe(str
+ 	struct acs_candidate_table *failsafe;
+ 	failsafe = mxl_acs_get_failsafe_channel(iface, skip_usable, only_unii_5_7);
+ 	int cf1;
+-	struct mxl_hostapd_config *mxl_conf = &iface->conf->mxl_conf;
+ 
+ 	if (!failsafe)
+ 		return NULL;
+--- a/src/ap/mxl_wpa_auth.c
++++ b/src/ap/mxl_wpa_auth.c
+@@ -442,7 +442,9 @@ static size_t mxl_ml_wpa_auth_kdes_len(s
+ 		}
+ 	}
+ 
++#ifdef CONFIG_WIFI_CERTIFICATION
+ group_kdes:
++#endif
+ 	/* MLO Group KDEs len */
+ 	kde_len += mxl_ml_wpa_auth_group_kdes_len(sm);
+ 
+@@ -495,7 +497,9 @@ static u8 * mxl_ml_wpa_auth_kdes(struct
+ 		}
+ 	}
+ 
++#ifdef CONFIG_WIFI_CERTIFICATION
+ group_kdes:
++#endif
+ 	/* MLO Group KDEs */
+ 	pos = mxl_wpa_auth_ml_group_kdes(sm, pos);
+ 
+--- a/hostapd/mxl_ctrl_iface.c
++++ b/hostapd/mxl_ctrl_iface.c
+@@ -4653,7 +4653,7 @@ static int mxl_hostapd_ctrl_iface_acs_bg
+ 		wpa_printf(MSG_DEBUG, "%s : acs_bgscan timer cancelled and removed", hapd->conf->iface);
+ 	}
+ 
+-	ret = sprintf_s(reply, reply_len, "OK\n",acs_bgscan_interval);
++	ret = sprintf_s(reply, reply_len, "OK\n");
+ 
+ 	return ret;
+ }

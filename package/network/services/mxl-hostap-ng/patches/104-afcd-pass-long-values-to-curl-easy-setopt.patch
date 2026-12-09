@@ -1,0 +1,33 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] afcd: pass long values to curl_easy_setopt()
+
+curl_easy_setopt() takes its value through a variable argument list,
+and CURLOPT_PORT and CURLOPT_TIMEOUT read a long from it. afcd passes
+the int variable port and the int constant CURL_TIMEOUT. The curl
+headers detect this and give two -Wattribute-warning warnings
+("curl_easy_setopt expects a long argument"). On a 64-bit target the
+upper half of the value that curl reads is not defined. Cast both
+values to long.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/afc/afcd.c
++++ b/afc/afcd.c
+@@ -84,7 +84,7 @@ static int afcd_send_request(struct curl
+ 
+ 	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+ 	curl_easy_setopt(curl, CURLOPT_URL, url);
+-	curl_easy_setopt(curl, CURLOPT_PORT, port);
++	curl_easy_setopt(curl, CURLOPT_PORT, (long)port);
+ #ifdef CONFIG_VENDOR_MXL
+ 	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+ #else
+@@ -94,7 +94,7 @@ static int afcd_send_request(struct curl
+ 			 afcd_curl_cb_write);
+ 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, ctx);
+ 	curl_easy_setopt(curl, CURLOPT_USERAGENT, "libcrp/0.1");
+-	curl_easy_setopt(curl, CURLOPT_TIMEOUT, CURL_TIMEOUT);
++	curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)CURL_TIMEOUT);
+ 	curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+ #ifdef CONFIG_VENDOR_MXL
+ 	curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);

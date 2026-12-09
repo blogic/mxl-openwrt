@@ -1,0 +1,26 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] OpenSSL: use SSL_CTX_flush_sessions_ex() from OpenSSL 3.4
+
+OpenSSL 3.4 deprecates SSL_CTX_flush_sessions(), because its long
+parameter is not safe for the year 2038, and adds
+SSL_CTX_flush_sessions_ex() with a time_t parameter. The build against
+the OpenSSL of OpenWrt gives a -Wdeprecated-declarations warning in
+tls_deinit(). Call the new function from OpenSSL 3.4. The argument stays
+0, which flushes all sessions in both functions.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/src/crypto/tls_openssl.c
++++ b/src/crypto/tls_openssl.c
+@@ -1341,7 +1341,11 @@ void tls_deinit(void *ssl_ctx)
+ 
+ 	if (data->tls_session_lifetime > 0) {
+ 		wpa_printf(MSG_DEBUG, "OpenSSL: Flush sessions");
++#if OPENSSL_VERSION_NUMBER >= 0x30400000L
++		SSL_CTX_flush_sessions_ex(ssl, 0);
++#else
+ 		SSL_CTX_flush_sessions(ssl, 0);
++#endif
+ 		wpa_printf(MSG_DEBUG, "OpenSSL: Flush sessions - done");
+ 	}
+ 	while ((sess_data = dl_list_first(&context->sessions,
