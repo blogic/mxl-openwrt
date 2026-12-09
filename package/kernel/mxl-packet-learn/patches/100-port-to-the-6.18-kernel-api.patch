@@ -1,0 +1,168 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] packet_learn: port to the 6.18 kernel API
+
+The L2TP core of 6.18 walks its tunnels and sessions by key:
+l2tp_tunnel_get_nth() and l2tp_session_get_nth() are
+l2tp_tunnel_get_next() and l2tp_session_get_next(), and the lookup of
+an L2TPv3 session by ID is l2tp_v3_session_get(). The reference of a
+tunnel or a session is dropped with l2tp_tunnel_put() and
+l2tp_session_put().
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/pktprs.c
++++ b/pktprs.c
+@@ -406,7 +406,7 @@ static void parse_l2tp_next_hdr(struct p
+ 
+ /**
+  * @brief find the L2TP tunnel by the device pointer and tunnel ID
+- * @note caller is rensponsible to call l2tp_tunnel_dec_refcount later
++ * @note caller is rensponsible to call l2tp_tunnel_put later
+  * @param dev device
+  * @param tid tunnel ID from packet header
+  * @return struct l2tp_tunnel * l2tp tunnel pointer, NULL if not found
+@@ -415,15 +415,15 @@ static struct l2tp_tunnel *pktprs_l2tp_t
+ 						   u32 tid)
+ {
+ 	struct l2tp_tunnel *tunnel = NULL;
+-	u32 i;
++	unsigned long key;
+ 
+ 	pr_debug("search l2tp tunnel by id %u\n", tid);
+ 
+ 	if (!dev)
+ 		return NULL;
+ 
+-	for (i = 0;;) {
+-		tunnel = l2tp_tunnel_get_nth(dev_net(dev), i++);
++	for (key = 0;; key++) {
++		tunnel = l2tp_tunnel_get_next(dev_net(dev), &key);
+ 		if (!tunnel)
+ 			break;
+ 		/* check if match to the tunnel id - l2tp rx packet */
+@@ -438,7 +438,7 @@ static struct l2tp_tunnel *pktprs_l2tp_t
+ 				 tunnel->name, tid);
+ 			break;
+ 		}
+-		l2tp_tunnel_dec_refcount(tunnel);
++		l2tp_tunnel_put(tunnel);
+ 	}
+ 
+ 	return tunnel;
+@@ -446,7 +446,7 @@ static struct l2tp_tunnel *pktprs_l2tp_t
+ 
+ /**
+  * @brief find the L2TP session by the tunnel pointer and session ID
+- * @note caller is rensponsible to call l2tp_session_dec_refcount later
++ * @note caller is rensponsible to call l2tp_session_put later
+  * @param tunnel l2tp tunnel
+  * @param sid session ID from packet header
+  * @return struct l2tp_session * l2tp session pointer, NULL if not found
+@@ -455,7 +455,7 @@ static struct l2tp_session *pktprs_l2tp_
+ 						     u32 sid)
+ {
+ 	struct l2tp_session *session = NULL;
+-	u32 i;
++	unsigned long key;
+ 
+ 	pr_debug("search l2tp session by id %u\n", sid);
+ 
+@@ -463,8 +463,10 @@ static struct l2tp_session *pktprs_l2tp_
+ 		return NULL;
+ 
+ 	/* search using peer tunnel id, usually for tx packets */
+-	for (i = 0;;) {
+-		session = l2tp_session_get_nth(tunnel, i++);
++	for (key = 0;; key++) {
++		session = l2tp_session_get_next(tunnel->l2tp_net, tunnel->sock,
++						tunnel->version,
++						tunnel->tunnel_id, &key);
+ 		if (!session)
+ 			break;
+ 		if (session->session_id == sid) {
+@@ -477,7 +479,7 @@ static struct l2tp_session *pktprs_l2tp_
+ 				 session->name, sid);
+ 			break;
+ 		}
+-		l2tp_session_dec_refcount(session);
++		l2tp_session_put(session);
+ 	}
+ 
+ 	return session;
+@@ -485,7 +487,7 @@ static struct l2tp_session *pktprs_l2tp_
+ 
+ /**
+  * @brief get the L2TPv3 session by the session ID
+- * @note caller is rensponsible to call l2tp_session_dec_refcount later
++ * @note caller is rensponsible to call l2tp_session_put later
+  * @param dev device
+  * @param sid session ID from packet header
+  * @return struct l2tp_session * l2tp session pointer, NULL if not found
+@@ -495,13 +497,13 @@ static struct l2tp_session *pktprs_l2tpv
+ {
+ 	struct l2tp_session *session = NULL;
+ 	struct l2tp_tunnel *tunnel;
+-	u32 t = 0;
++	unsigned long key;
+ 
+ 	if (!dev)
+ 		return NULL;
+ 
+ 	/* for rx, the session id is local, try to find in local l2tp db */
+-	session = l2tp_session_get(dev_net(dev), sid);
++	session = l2tp_v3_session_get(dev_net(dev), NULL, sid);
+ 	if (session) {
+ 		pr_debug("l2tp session %s: %u found (local)\n",
+ 				 session->name, sid);
+@@ -512,12 +514,12 @@ static struct l2tp_session *pktprs_l2tpv
+ 	 * go over all tunnels and search this session as peer session
+ 	 * for l2tp over ip session id is globally unique
+ 	 */
+-	for (t = 0;;) {
+-		tunnel = l2tp_tunnel_get_nth(dev_net(dev), t++);
++	for (key = 0;; key++) {
++		tunnel = l2tp_tunnel_get_next(dev_net(dev), &key);
+ 		if (!tunnel)
+ 			break;
+ 		session = pktprs_l2tp_session_find(tunnel, sid);
+-		l2tp_tunnel_dec_refcount(tunnel);
++		l2tp_tunnel_put(tunnel);
+ 		if (session) {
+ 			pr_debug("l2tp session %s: %u found (peer)\n",
+ 				 session->name, sid);
+@@ -530,7 +532,7 @@ static struct l2tp_session *pktprs_l2tpv
+ 
+ /**
+  * @brief get the L2TPv2 session by the tunnel ID and session ID
+- * @note caller is rensponsible to call l2tp_session_dec_refcount later
++ * @note caller is rensponsible to call l2tp_session_put later
+  * @param dev device
+  * @param tid tunnel ID from packet header
+  * @param sid session ID from packet header
+@@ -552,7 +554,7 @@ static struct l2tp_session *pktprs_l2tpv
+ 	/* tunnel found, now search the session id */
+ 	session = pktprs_l2tp_session_find(tunnel, sid);
+ 	/* release the tunnel refcount */
+-	l2tp_tunnel_dec_refcount(tunnel);
++	l2tp_tunnel_put(tunnel);
+ 
+ 	return session;
+ }
+@@ -603,7 +605,7 @@ static void parse_l2tp_oudp(struct parse
+ 	if (session) {
+ 		p->hdr_sz += session->hdr_len;
+ 		p->next_proto = session->pwtype;
+-		l2tp_session_dec_refcount(session);
++		l2tp_session_put(session);
+ 	} else {
+ 		/* ppp over l2tpv2 bypass */
+ 		if (ver != L2TP_HDR_VER_2) {
+@@ -655,7 +657,7 @@ static void parse_l2tp_oip(struct parse_
+ 
+ 	p->hdr_sz = session->hdr_len;
+ 	p->next_proto = session->pwtype;
+-	l2tp_session_dec_refcount(session);
++	l2tp_session_put(session);
+ 	parse_l2tp_next_hdr(p);
+ #endif
+ }
