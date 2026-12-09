@@ -1,0 +1,32 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] phy: intel: wire the Lightning Mountain WAN SerDes driver into Kconfig and kbuild
+
+Hook the driver of the SerDes of the WAN XPCS of the MaxLinear Lightning
+Mountain SoC family into the kernel build.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/drivers/phy/intel/Kconfig
++++ b/drivers/phy/intel/Kconfig
+@@ -47,3 +47,14 @@ config PHY_INTEL_LGM_EMMC
+ 	select GENERIC_PHY
+ 	help
+ 	  Enable this to support the Intel EMMC PHY
++
++config PHY_MXL_LGM_WAN_SERDES
++	tristate "MaxLinear Lightning Mountain WAN SerDes PHY driver"
++	depends on X86 || COMPILE_TEST
++	depends on OF && HAS_IOMEM
++	select GENERIC_PHY
++	select REGMAP_MMIO
++	help
++	  Enable this to support the SerDes of the WAN XPCS of the
++	  MaxLinear Lightning Mountain SoC family. The SerDes sits in the
++	  PON shell of the SoC and is used in Ethernet mode.
+--- a/drivers/phy/intel/Makefile
++++ b/drivers/phy/intel/Makefile
+@@ -3,3 +3,4 @@ obj-$(CONFIG_PHY_INTEL_KEEMBAY_EMMC)	+=
+ obj-$(CONFIG_PHY_INTEL_KEEMBAY_USB)	+= phy-intel-keembay-usb.o
+ obj-$(CONFIG_PHY_INTEL_LGM_COMBO)	+= phy-intel-lgm-combo.o
+ obj-$(CONFIG_PHY_INTEL_LGM_EMMC)	+= phy-intel-lgm-emmc.o
++obj-$(CONFIG_PHY_MXL_LGM_WAN_SERDES)	+= phy-mxl-lgm-wan-serdes.o

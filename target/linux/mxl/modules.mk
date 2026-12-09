@@ -36,6 +36,22 @@ endef
 
 $(eval $(call KernelPackage,pcs-mxl-lgm-xpcs))
 
+define KernelPackage/phy-mxl-lgm-wan-serdes
+  SUBMENU:=$(NETWORK_DEVICES_MENU)
+  TITLE:=MaxLinear Lightning Mountain WAN SerDes PHY
+  DEPENDS:=@TARGET_mxl
+  KCONFIG:=CONFIG_PHY_MXL_LGM_WAN_SERDES
+  FILES:=$(LINUX_DIR)/drivers/phy/intel/phy-mxl-lgm-wan-serdes.ko
+  AUTOLOAD:=$(call AutoProbe,phy-mxl-lgm-wan-serdes)
+endef
+
+define KernelPackage/phy-mxl-lgm-wan-serdes/description
+  Driver of the SerDes of the WAN XPCS of the MaxLinear Lightning
+  Mountain (LGM) SoC family, in the PON shell of the SoC.
+endef
+
+$(eval $(call KernelPackage,phy-mxl-lgm-wan-serdes))
+
 define KernelPackage/phy-lgm-usb
   SUBMENU:=$(USB_MENU)
   TITLE:=MaxLinear Lightning Mountain USB PHY

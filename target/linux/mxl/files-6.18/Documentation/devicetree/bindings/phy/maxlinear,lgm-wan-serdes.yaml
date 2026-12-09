@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/phy/maxlinear,lgm-wan-serdes.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MaxLinear Lightning Mountain WAN SerDes PHY
+
+maintainers:
+  - John Crispin <john@phrozen.org>
+
+description:
+  SerDes of the WAN XPCS of the Lightning Mountain SoC family. It sits in
+  the PON shell, which also holds the clock gates and the resets of the
+  WAN XPCS. The driver uses the shell in Ethernet mode.
+
+properties:
+  compatible:
+    const: maxlinear,lgm-wan-serdes
+
+  reg:
+    items:
+      - description: PON shell
+      - description: SerDes control registers
+      - description: PON shell APB application block
+
+  reg-names:
+    items:
+      - const: shell
+      - const: cr
+      - const: app
+
+  clocks:
+    items:
+      - description: SerDes reference clock
+
+  resets:
+    items:
+      - description: PON shell reset
+
+  "#phy-cells":
+    const: 0
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - resets
+  - "#phy-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/intel,lgm-clk.h>
+
+    phy@e7840000 {
+        compatible = "maxlinear,lgm-wan-serdes";
+        reg = <0xe7840000 0x1000>, <0xe7800000 0x10000>,
+              <0xe7843000 0x1000>;
+        reg-names = "shell", "cr", "app";
+        clocks = <&cgu0 LGM_CLK_SERDES>;
+        resets = <&rcu0 0x70 9>;
+        #phy-cells = <0>;
+    };
