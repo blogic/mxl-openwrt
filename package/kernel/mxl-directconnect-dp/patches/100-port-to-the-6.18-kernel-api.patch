@@ -1,0 +1,32 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] directconnect: port to the 6.18 kernel API
+
+skb_recv_datagram() lost the noblock argument. The receive thread of
+mth_macdb passed 0 for it, so the call keeps its meaning.
+
+The match callback of device_find_child() takes a const data pointer.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/dc_mode/dc_modex/dc_modex_ext.c
++++ b/dc_mode/dc_modex/dc_modex_ext.c
+@@ -1166,7 +1166,7 @@ dump_dc_resources(int32_t port_id, struc
+ #if IS_ENABLED(CONFIG_X86_INTEL_LGM) || IS_ENABLED(CONFIG_SOC_LGM)
+ #include <linux/of_address.h>
+ #include <linux/of_platform.h>
+-static int match_true(struct device *dev, void *arg)
++static int match_true(struct device *dev, const void *arg)
+ {
+     return 1;
+ }
+--- a/mth/mth_macdb.c
++++ b/mth/mth_macdb.c
+@@ -187,7 +187,7 @@ static int mth_rx_event(void *data)
+ 
+ 	do {
+ 		/* Receive the data packet (blocking) */
+-		skb = skb_recv_datagram(sk, 0, 0, &ret);
++		skb = skb_recv_datagram(sk, 0, &ret);
+ 		if (!skb) {
+ 			pr_debug("MTH: Invalid netlink data!\n");
+ 			continue;

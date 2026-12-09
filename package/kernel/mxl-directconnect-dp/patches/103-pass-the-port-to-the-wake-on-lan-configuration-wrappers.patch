@@ -1,0 +1,57 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] directconnect: pass the port to the wake-on-LAN configuration wrappers
+
+dc_dp_dcmode_wrapper_get_wol_cfg() and dc_dp_dcmode_wrapper_set_wol_cfg()
+take four arguments: the device context, the port, the configuration and
+the flags. The prototypes in directconnect_dp_dcmode_wrapper.h have no
+port argument, and directconnect_dp_dcmode_wrapper.c does not include
+this header, so the compiler did not see the difference.
+dc_dp_get_wol_cfg() and dc_dp_set_wol_cfg() call the functions with three
+arguments. The wrappers then take the configuration pointer as the port
+and the flags as the configuration pointer, and hand both to the mode.
+
+Add the port to the prototypes and to the two calls. The LGM mode has no
+wake-on-LAN functions, so nothing dereferenced the wrong pointer there.
+
+Vendor issue K70.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/common/directconnect_dp_api.c
++++ b/common/directconnect_dp_api.c
+@@ -1362,7 +1362,7 @@ dc_dp_get_wol_cfg(int32_t port_id, struc
+         goto out;
+     }
+ 
+-    ret = dc_dp_dcmode_wrapper_get_wol_cfg(p_devinfo, cfg, flags);
++    ret = dc_dp_dcmode_wrapper_get_wol_cfg(p_devinfo, port_id, cfg, flags);
+ 
+ out:
+     return ret;
+@@ -1382,7 +1382,7 @@ dc_dp_set_wol_cfg(int32_t port_id, struc
+         goto out;
+     }
+ 
+-    ret = dc_dp_dcmode_wrapper_set_wol_cfg(p_devinfo, cfg, flags);
++    ret = dc_dp_dcmode_wrapper_set_wol_cfg(p_devinfo, port_id, cfg, flags);
+ 
+ out:
+     return ret;
+--- a/common/directconnect_dp_dcmode_wrapper.h
++++ b/common/directconnect_dp_dcmode_wrapper.h
+@@ -235,6 +235,7 @@ dc_dp_dcmode_wrapper_change_dev_status (
+ extern int32_t
+ dc_dp_dcmode_wrapper_get_wol_cfg (
+     struct dc_dp_priv_dev_info *dev_ctx,
++    int32_t port_id,
+     struct dc_dp_wol_cfg *cfg,
+     uint32_t flags
+ );
+@@ -242,6 +243,7 @@ dc_dp_dcmode_wrapper_get_wol_cfg (
+ extern int32_t
+ dc_dp_dcmode_wrapper_set_wol_cfg (
+     struct dc_dp_priv_dev_info *dev_ctx,
++    int32_t port_id,
+     struct dc_dp_wol_cfg *cfg,
+     uint32_t flags
+ );

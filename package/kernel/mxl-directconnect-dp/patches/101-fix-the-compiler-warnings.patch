@@ -1,0 +1,107 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] directconnect: fix the compiler warnings
+
+The 6.18 kernel builds with -Wmissing-prototypes and -Wenum-conversion,
+and the target has CONFIG_WERROR=y.
+
+directconnect_dp_debug.c, directconnect_dp_swpath.c,
+directconnect_dp_proc.c and directconnect_dp_dcmode_wrapper.c define
+global functions and do not include the headers that declare them.
+Include the headers. dc_dp_get_dcmode_head() had a declaration in each
+of its two callers only. Move it to directconnect_dp_device.h, which the
+file with the definition and both callers include.
+
+sw_dcmode_map_to_phys_addr() and sw_dcmode_unmap_phys_addr() pass a
+sw_dcmode_data_direction_e as DMA direction. The values of this type are
+the DMA direction values, so cast to enum dma_data_direction.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/common/directconnect_dp_dcmode_wrapper.c
++++ b/common/directconnect_dp_dcmode_wrapper.c
+@@ -17,6 +17,7 @@
+ #include <directconnect_dp_dcmode_api.h>
+ #include <directconnect_dp_platform_cfg.h>
+ #include "directconnect_dp_device.h"
++#include "directconnect_dp_dcmode_wrapper.h"
+ #include "directconnect_dp_swpath.h"
+ #include "directconnect_dp_litepath.h"
+ 
+@@ -27,7 +28,6 @@
+     #define DP_F_FASTPATH DP_F_FAST_WLAN
+ #endif
+ 
+-extern struct dc_dp_dcmode **dc_dp_get_dcmode_head(void);
+ /* FIXME: FAST_WLAN port context, which is allocated last */
+ static int32_t fast_wlan_port_ctx = 0;
+ static struct dc_dp_dcmode *g_dcmode_hw_ctx = NULL;
+--- a/common/directconnect_dp_debug.c
++++ b/common/directconnect_dp_debug.c
+@@ -15,6 +15,7 @@
+ 
+ /* Includes */
+ #include <linux/module.h>
++#include <directconnect_dp_debug.h>
+ 
+ static uint32_t g_dc_dp_dbg_flag = 0x1;
+ 
+--- a/common/directconnect_dp_device.h
++++ b/common/directconnect_dp_device.h
+@@ -115,6 +115,8 @@ int32_t
+ dc_dp_device_init(void);
+ void
+ dc_dp_device_exit(void);
++struct dc_dp_dcmode **
++dc_dp_get_dcmode_head(void);
+ 
+ extern int32_t
+ is_hw_port(int32_t port_id);
+--- a/common/directconnect_dp_proc.c
++++ b/common/directconnect_dp_proc.c
+@@ -35,6 +35,7 @@
+ #include "directconnect_dp_device.h"
+ #include "directconnect_dp_dcmode_wrapper.h"
+ #include "directconnect_dp_parser.h"
++#include "directconnect_dp_proc.h"
+ 
+ #define DC_DP_PROC "dc_dp"
+ #define DC_DP_PROC_DBG "dbg"
+@@ -599,7 +600,6 @@ help:
+ }
+ #endif
+ 
+-extern struct dc_dp_dcmode **dc_dp_get_dcmode_head(void);
+ static int proc_read_dc_dp_dcmode_show(struct seq_file *seq, void *v)
+ {
+     int32_t dcmode_idx;
+--- a/common/directconnect_dp_swpath.c
++++ b/common/directconnect_dp_swpath.c
+@@ -17,6 +17,7 @@
+ #include <linux/netdevice.h>
+ #include <directconnect_dp_dcmode_api.h>
+ #include "directconnect_dp_device.h"
++#include "directconnect_dp_swpath.h"
+ 
+ static uint32_t sw_port_map = 0x0;
+ 
+--- a/include/dc_mode_sw_common.h
++++ b/include/dc_mode_sw_common.h
+@@ -287,7 +287,8 @@ sw_dcmode_map_to_phys_addr (void
+                             sw_dcmode_data_direction_e  direction)
+ {
+ 
+-    return dma_map_single(ctx, buffer, size, direction);
++    return dma_map_single(ctx, buffer, size,
++                          (enum dma_data_direction)direction);
+ }
+ 
+ static inline void
+@@ -296,7 +297,7 @@ sw_dcmode_unmap_phys_addr (void
+                            uint32_t                 size,
+                            sw_dcmode_data_direction_e  direction)
+ {
+-    dma_unmap_single(ctx, addr, size, direction);
++    dma_unmap_single(ctx, addr, size, (enum dma_data_direction)direction);
+ }
+ 
+ 

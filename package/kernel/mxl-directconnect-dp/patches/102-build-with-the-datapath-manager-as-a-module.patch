@@ -1,0 +1,72 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] directconnect: build with the datapath manager as a module and the OpenWrt symbol files
+
+directconnect_dp_api.h tests CONFIG_DPM_DATAPATH with defined() to
+choose between net/datapath_api.h and its own copy of the old datapath
+types in datapath_api_common.h, and to choose the empty forms of
+dc_dp_set_ep_pkt(), dc_dp_set_subifid_pkt() and dc_dp_set_mark_pkt().
+The datapath manager is a module on this target, so only
+CONFIG_DPM_DATAPATH_MODULE is defined, the header takes the old types
+and they clash with net/datapath_api.h, which the LGM mode includes.
+Use IS_ENABLED(), as the copy of this header in the vendor kernel does.
+
+With CONFIG_MTH_MACDB=y the Makefile appends
+$(PKG_CONFIG_SYSROOT_DIR)$(includedir)/ppdrv-mod/Module.symvers to
+KBUILD_EXTRA_SYMBOLS. An OpenWrt build sets neither variable, so the path
+is /ppdrv-mod/Module.symvers and the file does not exist. The 5.15 kernel
+gave only the existing files to modpost and printed a warning; 6.18 gives
+all of them to modpost, which stops with an error.
+
+Remove the line. The caller passes the symbol files of the modules that
+mth_macdb needs in KBUILD_EXTRA_SYMBOLS.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/Makefile
++++ b/Makefile
+@@ -15,7 +15,6 @@ obj-m += test/
+ endif
+ ifeq ($(CONFIG_MTH_MACDB),y)
+ obj-m += mth/
+-override KBUILD_EXTRA_SYMBOLS += $(PKG_CONFIG_SYSROOT_DIR)$(includedir)/ppdrv-mod/Module.symvers
+ endif
+ export KBUILD_EXTRA_SYMBOLS
+ 
+--- a/include/directconnect_dp_api.h
++++ b/include/directconnect_dp_api.h
+@@ -17,7 +17,7 @@
+ #ifndef _UGW_DIRECTCONNECT_DP_API_H_
+ #define _UGW_DIRECTCONNECT_DP_API_H_
+ 
+-#if defined(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH) || \
++#if IS_ENABLED(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH) || \
+     defined(CONFIG_LTQ_DATAPATH) /* for LGM/PRX/PUMA/GRX */
+ #include <net/datapath_api.h>
+ #else
+@@ -1684,7 +1684,7 @@ int32_t dc_dp_add_session_shortcut_forwa
+   \return  0 if OK / -1 if error
+   \note  This utility function will set and return DMA Decriptor's from given port value.
+  */
+-#if defined(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH)
++#if IS_ENABLED(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH)
+ #define dc_dp_set_ep_pkt(...)
+ #else
+ static inline int32_t
+@@ -1741,7 +1741,7 @@ dc_dp_get_ep_pkt (
+   \return  0 if OK / -1 if error
+   \note This funciton will return DMA Descriptior's DWord-0 by setting the given sub-interface id value.
+  */
+-#if defined(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH)
++#if IS_ENABLED(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH)
+ #define dc_dp_set_subifid_pkt(...)
+ #else
+ static inline int32_t
+@@ -1799,7 +1799,7 @@ dc_dp_get_subifid_pkt (
+   \note This utility macro will set complete mark into DMA Descriptor DWord-3,
+   to indicate that the peripheral specific desc fileds are all set.
+  */
+-#if defined(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH)
++#if IS_ENABLED(CONFIG_DPM_DATAPATH) || defined(CONFIG_INTEL_DATAPATH)
+ #define dc_dp_set_mark_pkt(...)
+ #else
+ static inline int32_t
