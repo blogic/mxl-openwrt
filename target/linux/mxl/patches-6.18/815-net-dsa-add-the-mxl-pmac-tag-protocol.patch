@@ -1,0 +1,57 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] net: dsa: add the tag protocol of the MaxLinear PMAC CPU port
+
+The GSWIP 3.2 switch of the MaxLinear Lightning Mountain SoC family takes
+the egress port of a frame from the CPU from the DMA descriptor, and it
+reports the source port of a frame to the CPU in the DMA descriptor. Add
+a tag protocol that carries the egress port from the DSA user port to the
+CPU port Ethernet driver, and hook the tag driver into the kernel build.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+--- a/include/net/dsa.h
++++ b/include/net/dsa.h
+@@ -61,6 +61,7 @@ struct tc_action;
+ #define DSA_TAG_PROTO_YT922X_VALUE		33
+ #define DSA_TAG_PROTO_YT922X_4B_VALUE		34
+ #define DSA_TAG_PROTO_MXL_GSW1XX_VALUE		35
++#define DSA_TAG_PROTO_MXL_PMAC_VALUE		36
+ 
+ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
+@@ -99,6 +100,7 @@ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_YT922X		= DSA_TAG_PROTO_YT922X_VALUE,
+ 	DSA_TAG_PROTO_YT922X_4B		= DSA_TAG_PROTO_YT922X_4B_VALUE,
+ 	DSA_TAG_PROTO_MXL_GSW1XX	= DSA_TAG_PROTO_MXL_GSW1XX_VALUE,
++	DSA_TAG_PROTO_MXL_PMAC		= DSA_TAG_PROTO_MXL_PMAC_VALUE,
+ };
+ 
+ struct dsa_switch;
+--- a/net/dsa/Kconfig
++++ b/net/dsa/Kconfig
+@@ -126,6 +126,15 @@ config NET_DSA_TAG_MXL_GSW1XX
+ 	  Say Y or M if you want to enable support for tagging frames for
+ 	  MaxLinear GSW1xx switches.
+ 
++config NET_DSA_TAG_MXL_PMAC
++	tristate "Tag driver for the MaxLinear GSWIP 3.2 PMAC CPU port"
++	help
++	  The GSWIP 3.2 switch of the MaxLinear Lightning Mountain SoC family
++	  takes the egress port from the DMA descriptor of its CPU port. The
++	  tag carries the port to the CPU port Ethernet driver and does not
++	  reach the switch. Say Y or M if you want to enable support for
++	  tagging frames for this switch.
++
+ config NET_DSA_TAG_KSZ
+ 	tristate "Tag driver for Microchip 8795/937x/9477/9893 families of switches"
+ 	help
+--- a/net/dsa/Makefile
++++ b/net/dsa/Makefile
+@@ -31,6 +31,7 @@ obj-$(CONFIG_NET_DSA_TAG_MTK) += tag_mtk
+ obj-$(CONFIG_NET_DSA_TAG_MXL_862XX) += tag_mxl862xx.o
+ obj-$(CONFIG_NET_DSA_TAG_MXL_862XX_8021Q) += tag_mxl862xx_8021q.o
+ obj-$(CONFIG_NET_DSA_TAG_MXL_GSW1XX) += tag_mxl-gsw1xx.o
++obj-$(CONFIG_NET_DSA_TAG_MXL_PMAC) += tag_mxl_pmac.o
+ obj-$(CONFIG_NET_DSA_TAG_NONE) += tag_none.o
+ obj-$(CONFIG_NET_DSA_TAG_OCELOT) += tag_ocelot.o
+ obj-$(CONFIG_NET_DSA_TAG_OCELOT_8021Q) += tag_ocelot_8021q.o
