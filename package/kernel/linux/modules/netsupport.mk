@@ -891,6 +891,22 @@ endef
 $(eval $(call KernelPackage,sched-ctinfo))
 
 
+define KernelPackage/sched-act-ct
+  SUBMENU:=$(NETWORK_SUPPORT_MENU)
+  TITLE:=Traffic control connection tracking action
+  DEPENDS:=+kmod-sched-core +kmod-nf-flow +kmod-nf-nat
+  KCONFIG:=CONFIG_NET_ACT_CT
+  FILES:=$(LINUX_DIR)/net/sched/act_ct.ko
+  AUTOLOAD:=$(call AutoProbe,act_ct)
+endef
+
+define KernelPackage/sched-act-ct/description
+ Allows to send packets to the connection tracking module from tc
+endef
+
+$(eval $(call KernelPackage,sched-act-ct))
+
+
 define KernelPackage/sched-drr
   SUBMENU:=$(NETWORK_SUPPORT_MENU)
   TITLE:=Deficit Round Robin scheduler (DRR)
